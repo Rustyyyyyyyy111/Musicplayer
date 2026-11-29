@@ -72,8 +72,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.laughing.musicplayer.core.model.TelegramChatType
+import com.laughing.musicplayer.core.model.Track
 import com.laughing.musicplayer.core.util.VietnameseTextNormalizer
 import com.laughing.musicplayer.data.telegram.TelegramAuthUiState
+import com.laughing.musicplayer.ui.components.AddToPlaylistDialog
 import com.laughing.musicplayer.ui.components.AppleCard
 import com.laughing.musicplayer.ui.components.ArtworkImage
 import com.laughing.musicplayer.ui.components.TrackRowItem
@@ -698,7 +700,7 @@ fun TelegramSourcePickerScreen(
                         onClick = { viewModel.selectAllTelegramChats() },
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                         modifier = Modifier
-                            .defaultMinSize(minWidth = 1.dp, minHeight = 48.dp)
+                            .defaultMinSize(minWidth = 56.dp, minHeight = 48.dp)
                             .testTag("tg_select_all_btn")
                     ) {
                         Text(
@@ -712,7 +714,7 @@ fun TelegramSourcePickerScreen(
                         onClick = { viewModel.deselectAllTelegramChats() },
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                         modifier = Modifier
-                            .defaultMinSize(minWidth = 1.dp, minHeight = 48.dp)
+                            .defaultMinSize(minWidth = 56.dp, minHeight = 48.dp)
                             .testTag("tg_deselect_all_btn")
                     ) {
                         Text(
@@ -817,6 +819,8 @@ fun TopicTracksScreen(
     val tracksFlow = remember(chatId, threadId) { viewModel.observeTopicTracks(chatId, threadId) }
     val tracks by tracksFlow.collectAsStateWithLifecycle(initialValue = emptyList())
     val playback by viewModel.playbackState.collectAsStateWithLifecycle()
+    val playlists by viewModel.playlists.collectAsStateWithLifecycle()
+    var addToPlaylistTarget by remember { mutableStateOf<Track?>(null) }
 
     Column(
         modifier = Modifier
@@ -887,10 +891,22 @@ fun TopicTracksScreen(
                         onToggleFavorite = { viewModel.toggleFavorite(track) },
                         onDownload = { viewModel.downloadTrack(track) },
                         onAddToQueue = { viewModel.addToQueueNext(track) },
-                        onDeleteLocal = { viewModel.deleteLocalTrackOnly(track) }
+                        onDeleteLocal = { viewModel.deleteLocalTrackOnly(track) },
+                        onAddToPlaylist = { addToPlaylistTarget = track }
                     )
                 }
             }
         }
+    }
+
+    if (addToPlaylistTarget != null) {
+        val target = addToPlaylistTarget!!
+        AddToPlaylistDialog(
+            track = target,
+            playlists = playlists,
+            onDismiss = { addToPlaylistTarget = null },
+            onSelectPlaylist = { pl -> viewModel.addTrackToPlaylist(pl.id, target) },
+            onCreateAndAdd = { name -> viewModel.createPlaylistAndAddTrack(name, target) }
+        )
     }
 }

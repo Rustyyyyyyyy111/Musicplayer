@@ -117,7 +117,7 @@ class MusicPlayerEngineTests {
         val inputFmt = AudioProcessor.AudioFormat(44100, 2, C.ENCODING_PCM_16BIT)
         val outFmt = eqProcessor.configure(inputFmt)
         assertEquals(inputFmt, outFmt)
-        eqProcessor.flush()
+        eqProcessor.flush(AudioProcessor.StreamMetadata.EMPTY)
         assertTrue(eqProcessor.isActive)
 
         // Feed 128 stereo PCM16 frames near full scale to verify clipping protection stays bounded
@@ -134,6 +134,86 @@ class MusicPlayerEngineTests {
             val s = out.short.toInt()
             assertTrue("Sample $s must be within 16-bit PCM bounds", s in Short.MIN_VALUE..Short.MAX_VALUE)
         }
+    }
+
+    @Test
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    fun separateBiquadEqProcessorsKeepFilterCoefficientsAndHistoryIsolated() {
+        val outgoingEq = EqState(
+            enabled = true,
+            preset = EqPreset.BASS_BOOST,
+            bandGainsDb = EqPreset.BASS_BOOST.gainsDb,
+            preampDb = 4.0f,
+            loudnessNormalization = true,
+            clippingProtection = true
+        )
+        val incomingEq = EqState(
+            enabled = true,
+            preset = EqPreset.VOCAL,
+            bandGainsDb = EqPreset.VOCAL.gainsDb,
+            preampDb = -2.0f,
+            loudnessNormalization = true,
+            clippingProtection = true
+        )
+
+        fun buildSignalBuffer(frames: Int, amp: Int): ByteBuffer {
+            return ByteBuffer.allocateDirect(frames * 4).order(ByteOrder.nativeOrder()).apply {
+                for (i in 0 until frames) {
+                    val sample = (((i % 17) - 8) * amp / 8).toShort()
+                    putShort(sample)
+                    putShort((-sample).toShort())
+                }
+                flip()
+            }
+        }
+
+        val referenceA = BiquadEqAudioProcessor().apply {
+            updateSettings(outgoingEq, loudnessGainDb = -2.5f)
+            configure(AudioProcessor.AudioFormat(48000, 2, C.ENCODING_PCM_16BIT))
+            flush(AudioProcessor.StreamMetadata.EMPTY)
+        }
+        val processorA = BiquadEqAudioProcessor().apply {
+            updateSettings(outgoingEq, loudnessGainDb = -2.5f)
+            configure(AudioProcessor.AudioFormat(48000, 2, C.ENCODING_PCM_16BIT))
+            flush(AudioProcessor.StreamMetadata.EMPTY)
+        }
+        val processorB = BiquadEqAudioProcessor().apply {
+            updateSettings(incomingEq, loudnessGainDb = +1.5f)
+            configure(AudioProcessor.AudioFormat(44100, 2, C.ENCODING_PCM_16BIT))
+            flush(AudioProcessor.StreamMetadata.EMPTY)
+        }
+
+        // Interleave chunks as happens during dual-player crossfade
+        val frames = 64
+        val refBytes = mutableListOf<Short>()
+        val procABytes = mutableListOf<Short>()
+        val procBBytes = mutableListOf<Short>()
+        repeat(3) {
+            val bufRef = buildSignalBuffer(frames, 12000)
+            referenceA.queueInput(bufRef)
+            val refOut = referenceA.output
+            while (refOut.remaining() >= 2) refBytes += refOut.short
+
+            val bufA = buildSignalBuffer(frames, 12000)
+            processorA.queueInput(bufA)
+            val aOut = processorA.output
+            while (aOut.remaining() >= 2) procABytes += aOut.short
+
+            val bufB = buildSignalBuffer(frames, 12000)
+            processorB.queueInput(bufB)
+            val bOut = processorB.output
+            while (bOut.remaining() >= 2) procBBytes += bOut.short
+        }
+
+        assertEquals(
+            "Interleaved processing on processorB must never perturb processorA's output",
+            refBytes,
+            procABytes
+        )
+        assertFalse(
+            "processorA and processorB with distinct EQ curves/gains must produce distinct PCM outputs",
+            procABytes == procBBytes
+        )
     }
 
     @Test

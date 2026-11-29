@@ -10,6 +10,7 @@ import com.laughing.musicplayer.data.local.PlaylistEntity
 import com.laughing.musicplayer.data.local.PlaylistTrackCrossRef
 import com.laughing.musicplayer.data.local.TrackDao
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import java.util.Calendar
 import java.util.UUID
@@ -19,10 +20,13 @@ class PlaylistAndSmartMixManager(
     private val trackDao: TrackDao,
     private val logger: ActivityLogger
 ) {
-    val playlists: Flow<List<PlaylistItem>> = playlistDao.observePlaylists().map { list ->
+    val playlists: Flow<List<PlaylistItem>> = combine(
+        playlistDao.observePlaylists(),
+        playlistDao.observePlaylistTrackCounts()
+    ) { list, countRows ->
+        val countsById = countRows.associate { it.playlistId to it.trackCount }
         list.map { entity ->
-            val count = playlistDao.countTracksInPlaylist(entity.id)
-            entity.toDomain(count)
+            entity.toDomain(countsById[entity.id] ?: 0)
         }
     }
 
@@ -72,13 +76,64 @@ class PlaylistAndSmartMixManager(
         return id
     }
 
-    suspend fun addTrackToPlaylist(playlistId: String, trackId: String) {
-        val count = playlistDao.countTracksInPlaylist(playlistId)
-        playlistDao.addTrackRefs(listOf(PlaylistTrackCrossRef(playlistId, trackId, count)))
+    suspend fun renamePlaylist(playlistId: String, name: String, description: String? = null) {
+        val trimmed = name.trim()
+        if (trimmed.isBlank()) return
+        val existing = playlistDao.getPlaylistById(playlistId) ?: return
+        val finalDesc = description?.trim() ?: existing.description
+        playlistDao.renamePlaylist(playlistId, trimmed, finalDesc)
+        logger.log("PLAYLIST", "INFO", "Đã đổi tên playlist '${existing.name}' -> '$trimmed'")
+    }
+
+    suspend fun addTrackToPlaylist(playlistId: String, trackId: String): Boolean {
+        if (playlistDao.isTrackInPlaylist(playlistId, trackId)) {
+            return false
+        }
+        val refs = playlistDao.getPlaylistRefs(playlistId)
+        val nextPosition = (refs.maxOfOrNull { it.position } ?: -1) + 1
+        playlistDao.addTrackRefs(listOf(PlaylistTrackCrossRef(playlistId, trackId, nextPosition)))
+        return true
+    }
+
+    suspend fun addTracksToPlaylist(playlistId: String, trackIds: List<String>): Int {
+        if (trackIds.isEmpty()) return 0
+        val existing = playlistDao.getPlaylistRefs(playlistId)
+        val existingIds = existing.mapTo(HashSet()) { it.trackId }
+        var nextPosition = (existing.maxOfOrNull { it.position } ?: -1) + 1
+        val toAdd = trackIds.distinct().filter { it !in existingIds }.map { id ->
+            PlaylistTrackCrossRef(playlistId, id, nextPosition++)
+        }
+        if (toAdd.isNotEmpty()) {
+            playlistDao.addTrackRefs(toAdd)
+        }
+        return toAdd.size
+    }
+
+    suspend fun removeTrackFromPlaylist(playlistId: String, trackId: String) {
+        val remaining = playlistDao.getPlaylistRefs(playlistId)
+            .filterNot { it.trackId == trackId }
+            .mapIndexed { index, ref -> ref.copy(position = index) }
+        playlistDao.replacePlaylistTrackRefs(playlistId, remaining)
+        logger.log("PLAYLIST", "INFO", "Đã xóa bài hát khỏi playlist $playlistId")
+    }
+
+    suspend fun moveTrackInPlaylist(playlistId: String, trackId: String, delta: Int): Boolean {
+        if (delta == 0) return false
+        val refs = playlistDao.getPlaylistRefs(playlistId).toMutableList()
+        val currentIdx = refs.indexOfFirst { it.trackId == trackId }
+        if (currentIdx < 0) return false
+        val targetIdx = (currentIdx + delta).coerceIn(0, refs.lastIndex)
+        if (targetIdx == currentIdx) return false
+        val moved = refs.removeAt(currentIdx)
+        refs.add(targetIdx, moved)
+        val normalized = refs.mapIndexed { index, ref -> ref.copy(position = index) }
+        playlistDao.replacePlaylistTrackRefs(playlistId, normalized)
+        return true
     }
 
     suspend fun deletePlaylist(playlistId: String) {
-        playlistDao.deletePlaylist(playlistId)
+        playlistDao.deletePlaylistAndRefs(playlistId)
+        logger.log("PLAYLIST", "INFO", "Đã xóa playlist $playlistId")
     }
 
     /**

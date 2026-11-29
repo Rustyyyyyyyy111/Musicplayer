@@ -10,11 +10,17 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
-class SecureCredentialStore(context: Context) {
+class SecureCredentialStore internal constructor(
+    context: Context,
+    private val keyOverrideForTesting: SecretKey?
+) {
+    constructor(context: Context) : this(context, null)
+
     private val prefs = context.getSharedPreferences("secure_music_creds", Context.MODE_PRIVATE)
     private val keyAlias = "music_player_aes_key"
 
     private fun getOrCreateKey(): SecretKey {
+        keyOverrideForTesting?.let { return it }
         val keyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
         val existing = keyStore.getKey(keyAlias, null) as? SecretKey
         if (existing != null) return existing

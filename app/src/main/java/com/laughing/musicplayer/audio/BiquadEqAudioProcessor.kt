@@ -73,7 +73,7 @@ class BiquadEqAudioProcessor : BaseAudioProcessor() {
         return state.enabled || (state.loudnessNormalization && trackLoudnessGainDb != 0f)
     }
 
-    override fun onFlush() {
+    override fun onFlush(streamMetadata: AudioProcessor.StreamMetadata) {
         for (ch in x1.indices) {
             x1[ch].fill(0.0)
             x2[ch].fill(0.0)

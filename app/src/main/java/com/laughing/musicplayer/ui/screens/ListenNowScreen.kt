@@ -56,6 +56,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.laughing.musicplayer.core.model.ThemeMode
 import com.laughing.musicplayer.core.model.Track
+import com.laughing.musicplayer.ui.components.AddToPlaylistDialog
 import com.laughing.musicplayer.ui.components.AppleCard
 import com.laughing.musicplayer.ui.components.AppleModalBottomSheet
 import com.laughing.musicplayer.ui.components.ArtworkImage
@@ -73,7 +74,9 @@ fun ListenNowScreen(viewModel: MusicPlayerViewModel) {
     val recentTracks by viewModel.recentTracks.collectAsStateWithLifecycle()
     val playback by viewModel.playbackState.collectAsStateWithLifecycle()
     val aiMix by viewModel.aiSmartPlaylistState.collectAsStateWithLifecycle()
+    val playlists by viewModel.playlists.collectAsStateWithLifecycle()
     var showFullMixSheet by remember { mutableStateOf(false) }
+    var addToPlaylistTarget by remember { mutableStateOf<Track?>(null) }
 
     LaunchedEffect(Unit) {
         viewModel.ensureAiSmartPlaylistForSession()
@@ -154,6 +157,7 @@ fun ListenNowScreen(viewModel: MusicPlayerViewModel) {
                     onDownload = { viewModel.downloadTrack(track) },
                     onAddToQueue = { viewModel.addToQueueNext(track) },
                     onDeleteLocal = { viewModel.deleteLocalTrackOnly(track) },
+                    onAddToPlaylist = { addToPlaylistTarget = track },
                     modifier = Modifier.animateItem()
                 )
             }
@@ -192,13 +196,13 @@ fun ListenNowScreen(viewModel: MusicPlayerViewModel) {
 
     if (showFullMixSheet) {
         AppleModalBottomSheet(
-            onDismissRequest = { showFullMixSheet = false },
-            modifier = Modifier.testTag("ai_smart_playlist_sheet")
+            onDismissRequest = { showFullMixSheet = false }
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(bottom = 24.dp)
+                    .testTag("ai_smart_playlist_sheet")
             ) {
                 Row(
                     modifier = Modifier
@@ -295,12 +299,24 @@ fun ListenNowScreen(viewModel: MusicPlayerViewModel) {
                             onToggleFavorite = { viewModel.toggleFavorite(track) },
                             onDownload = { viewModel.downloadTrack(track) },
                             onAddToQueue = { viewModel.addToQueueNext(track) },
-                            onDeleteLocal = { viewModel.deleteLocalTrackOnly(track) }
+                            onDeleteLocal = { viewModel.deleteLocalTrackOnly(track) },
+                            onAddToPlaylist = { addToPlaylistTarget = track }
                         )
                     }
                 }
             }
         }
+    }
+
+    if (addToPlaylistTarget != null) {
+        val target = addToPlaylistTarget!!
+        AddToPlaylistDialog(
+            track = target,
+            playlists = playlists,
+            onDismiss = { addToPlaylistTarget = null },
+            onSelectPlaylist = { pl -> viewModel.addTrackToPlaylist(pl.id, target) },
+            onCreateAndAdd = { name -> viewModel.createPlaylistAndAddTrack(name, target) }
+        )
     }
 }
 

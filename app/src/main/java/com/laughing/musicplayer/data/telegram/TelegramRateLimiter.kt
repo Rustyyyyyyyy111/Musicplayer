@@ -2,6 +2,8 @@ package com.laughing.musicplayer.data.telegram
 
 import com.laughing.musicplayer.core.util.ActivityLogger
 import com.laughing.musicplayer.data.local.SettingsDataStore
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -17,7 +19,7 @@ import kotlinx.coroutines.sync.withLock
  * - Minimum inter-request spacing ([MIN_METADATA_REQUEST_GAP_MS] = 500ms, within 400-600ms)
  * - Minimum automatic background sync cooldown ([AUTO_SYNC_COOLDOWN_MS] = 12 minutes, within 10-15m)
  * - Persisted `429 / FLOOD_WAIT_X` backoff + safety buffer circuit breaker pausing background scans
- *   while keeping local Room DB browsing and cached/offline playback uninterrupted.
+ *   while keeping local Room DB browsing and cached/offline playback uninterrupted, scoped per account slot.
  */
 class TelegramRateLimiter(
     private val settingsDataStore: SettingsDataStore,
@@ -30,55 +32,84 @@ class TelegramRateLimiter(
     private val metadataMutex = Mutex()
     private val syncMutex = Mutex()
 
-    @Volatile
-    private var hydrated = false
+    private val hydrated = AtomicBoolean(false)
+    private val floodWaitUntilMsBySlot = ConcurrentHashMap<Int, Long>()
+    private val lastAutoSyncAtMsBySlot = ConcurrentHashMap<Int, Long>()
 
     @Volatile
-    private var floodWaitUntilMs: Long = 0L
-
-    @Volatile
-    private var lastAutoSyncAtMs: Long = 0L
+    private var activeAccountSlot: Int = 0
 
     @Volatile
     private var lastMetadataCompletedAtMs: Long = 0L
 
+    fun getActiveAccountSlot(): Int = activeAccountSlot
+
+    fun setActiveAccountSlot(slot: Int) {
+        val cleanSlot = slot.coerceAtLeast(0)
+        val prev = activeAccountSlot
+        activeAccountSlot = cleanSlot
+        if (cleanSlot != prev && hydrated.get()) {
+            val slotFlood = floodWaitUntilMsBySlot[cleanSlot] ?: 0L
+            val slotSync = lastAutoSyncAtMsBySlot[cleanSlot] ?: 0L
+            scope.launch {
+                runCatching {
+                    settingsDataStore.setTelegramFloodWaitUntil(slotFlood)
+                    settingsDataStore.setLastTelegramAutoSyncEpochMs(slotSync)
+                }
+            }
+        }
+    }
+
     private suspend fun ensureHydrated() {
-        if (hydrated) return
+        if (!hydrated.compareAndSet(false, true)) return
         val prefs = runCatching { settingsDataStore.preferencesFlow.first() }.getOrNull()
         if (prefs != null) {
-            floodWaitUntilMs = maxOf(floodWaitUntilMs, prefs.floodWaitUntilEpochMs)
-            lastAutoSyncAtMs = maxOf(lastAutoSyncAtMs, prefs.lastTelegramAutoSyncEpochMs)
+            val savedSlot = prefs.activeTelegramAccountId.coerceAtLeast(0)
+            if (prefs.floodWaitUntilEpochMs > 0L) {
+                floodWaitUntilMsBySlot.merge(savedSlot, prefs.floodWaitUntilEpochMs, ::maxOf)
+            }
+            if (prefs.lastTelegramAutoSyncEpochMs > 0L) {
+                lastAutoSyncAtMsBySlot.merge(savedSlot, prefs.lastTelegramAutoSyncEpochMs, ::maxOf)
+            }
         }
-        hydrated = true
     }
+
+    private fun currentFloodWaitUntilMs(slot: Int = activeAccountSlot): Long =
+        floodWaitUntilMsBySlot[slot] ?: 0L
+
+    private fun currentLastAutoSyncAtMs(slot: Int = activeAccountSlot): Long =
+        lastAutoSyncAtMsBySlot[slot] ?: 0L
 
     suspend fun getRemainingFloodWaitMs(): Long {
         ensureHydrated()
         val now = clockMs()
-        return (floodWaitUntilMs - now).coerceAtLeast(0L)
+        return (currentFloodWaitUntilMs() - now).coerceAtLeast(0L)
     }
 
     suspend fun isCircuitBreakerOpen(): Boolean = getRemainingFloodWaitMs() > 0L
 
-    fun isCircuitBreakerOpenFast(): Boolean = (floodWaitUntilMs - clockMs()) > 0L
+    fun isCircuitBreakerOpenFast(): Boolean = (currentFloodWaitUntilMs() - clockMs()) > 0L
 
     suspend fun canRunAutomaticSync(): Boolean {
         ensureHydrated()
         if (isCircuitBreakerOpen()) return false
-        val elapsed = clockMs() - lastAutoSyncAtMs
-        return lastAutoSyncAtMs == 0L || elapsed >= autoSyncCooldownMs
+        val lastSync = currentLastAutoSyncAtMs()
+        val elapsed = clockMs() - lastSync
+        return lastSync == 0L || elapsed >= autoSyncCooldownMs
     }
 
     suspend fun getRemainingAutoSyncCooldownMs(): Long {
         ensureHydrated()
-        if (lastAutoSyncAtMs == 0L) return 0L
-        return (autoSyncCooldownMs - (clockMs() - lastAutoSyncAtMs)).coerceAtLeast(0L)
+        val lastSync = currentLastAutoSyncAtMs()
+        if (lastSync == 0L) return 0L
+        return (autoSyncCooldownMs - (clockMs() - lastSync)).coerceAtLeast(0L)
     }
 
     suspend fun markAutoSyncCompleted() {
         val now = clockMs()
-        lastAutoSyncAtMs = now
-        hydrated = true
+        val slot = activeAccountSlot
+        lastAutoSyncAtMsBySlot[slot] = now
+        hydrated.set(true)
         runCatching { settingsDataStore.setLastTelegramAutoSyncEpochMs(now) }
     }
 
@@ -125,9 +156,18 @@ class TelegramRateLimiter(
         val waitSec = parseFloodWaitSeconds(code, message) ?: return null
         val totalWaitSec = waitSec + FLOOD_WAIT_SAFETY_BUFFER_SECONDS
         val until = clockMs() + (totalWaitSec * 1000L)
-        if (until > floodWaitUntilMs) {
-            floodWaitUntilMs = until
-            hydrated = true
+        val slot = activeAccountSlot
+        var updated = false
+        floodWaitUntilMsBySlot.compute(slot) { _, prev ->
+            if (until > (prev ?: 0L)) {
+                updated = true
+                until
+            } else {
+                prev
+            }
+        }
+        if (updated) {
+            hydrated.set(true)
             scope.launch {
                 runCatching { settingsDataStore.setTelegramFloodWaitUntil(until) }
                 logger.log(
@@ -144,9 +184,18 @@ class TelegramRateLimiter(
         val waitSec = parseFloodWaitSeconds(code, message) ?: return null
         val totalWaitSec = waitSec + FLOOD_WAIT_SAFETY_BUFFER_SECONDS
         val until = clockMs() + (totalWaitSec * 1000L)
-        if (until > floodWaitUntilMs) {
-            floodWaitUntilMs = until
-            hydrated = true
+        val slot = activeAccountSlot
+        var updated = false
+        floodWaitUntilMsBySlot.compute(slot) { _, prev ->
+            if (until > (prev ?: 0L)) {
+                updated = true
+                until
+            } else {
+                prev
+            }
+        }
+        if (updated) {
+            hydrated.set(true)
             runCatching { settingsDataStore.setTelegramFloodWaitUntil(until) }
             logger.log(
                 "ANTI_FLOOD",
@@ -158,9 +207,9 @@ class TelegramRateLimiter(
     }
 
     suspend fun clearFloodWaitForTesting() {
-        floodWaitUntilMs = 0L
-        lastAutoSyncAtMs = 0L
-        hydrated = true
+        floodWaitUntilMsBySlot.clear()
+        lastAutoSyncAtMsBySlot.clear()
+        hydrated.set(true)
         runCatching {
             settingsDataStore.setTelegramFloodWaitUntil(0L)
             settingsDataStore.setLastTelegramAutoSyncEpochMs(0L)

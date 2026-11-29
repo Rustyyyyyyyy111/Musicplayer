@@ -4,6 +4,7 @@ import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.Transaction
 import kotlinx.coroutines.flow.Flow
 
 @Dao
@@ -209,11 +210,32 @@ interface TrackDao {
     @Query("SELECT * FROM tracks WHERE bpm > 130 ORDER BY bpm DESC, playCount DESC")
     fun observeHighEnergyOver130Bpm(): Flow<List<TrackEntity>>
 
+    @Query("DELETE FROM playlist_tracks WHERE trackId = :trackId")
+    suspend fun deletePlaylistRefsForTrack(trackId: String)
+
+    @Query("DELETE FROM playlist_tracks WHERE trackId IN (:ids)")
+    suspend fun deletePlaylistRefsForTracks(ids: List<String>)
+
     @Query("DELETE FROM tracks WHERE id = :trackId")
     suspend fun deleteTrackById(trackId: String)
 
     @Query("DELETE FROM tracks WHERE id IN (:ids)")
     suspend fun deleteTracksByIds(ids: List<String>)
+
+    @Transaction
+    suspend fun deleteTrackAndRefs(trackId: String) {
+        deletePlaylistRefsForTrack(trackId)
+        deleteTrackById(trackId)
+    }
+
+    @Transaction
+    suspend fun deleteTracksAndRefs(ids: List<String>) {
+        if (ids.isEmpty()) return
+        ids.chunked(500).forEach { chunk ->
+            deletePlaylistRefsForTracks(chunk)
+            deleteTracksByIds(chunk)
+        }
+    }
 }
 
 @Dao
@@ -264,13 +286,33 @@ interface TelegramDao {
     suspend fun clearAllCheckpoints()
 }
 
+data class PlaylistTrackCount(
+    val playlistId: String,
+    val trackCount: Int
+)
+
 @Dao
 interface PlaylistDao {
     @Query("SELECT * FROM playlists ORDER BY createdAtEpochMs DESC")
     fun observePlaylists(): Flow<List<PlaylistEntity>>
 
+    @Query("SELECT * FROM playlists ORDER BY createdAtEpochMs DESC")
+    suspend fun getAllPlaylistsOnce(): List<PlaylistEntity>
+
+    @Query("SELECT * FROM playlists WHERE id = :playlistId LIMIT 1")
+    suspend fun getPlaylistById(playlistId: String): PlaylistEntity?
+
+    @Query("SELECT playlistId, COUNT(*) AS trackCount FROM playlist_tracks GROUP BY playlistId")
+    fun observePlaylistTrackCounts(): Flow<List<PlaylistTrackCount>>
+
     @Query("SELECT COUNT(*) FROM playlist_tracks WHERE playlistId = :playlistId")
     suspend fun countTracksInPlaylist(playlistId: String): Int
+
+    @Query("SELECT * FROM playlist_tracks WHERE playlistId = :playlistId ORDER BY position ASC")
+    suspend fun getPlaylistRefs(playlistId: String): List<PlaylistTrackCrossRef>
+
+    @Query("SELECT EXISTS(SELECT 1 FROM playlist_tracks WHERE playlistId = :playlistId AND trackId = :trackId)")
+    suspend fun isTrackInPlaylist(playlistId: String, trackId: String): Boolean
 
     @Query("""
         SELECT t.* FROM tracks t
@@ -280,8 +322,19 @@ interface PlaylistDao {
     """)
     fun observeTracksForPlaylist(playlistId: String): Flow<List<TrackEntity>>
 
+    @Query("""
+        SELECT t.* FROM tracks t
+        INNER JOIN playlist_tracks pt ON t.id = pt.trackId
+        WHERE pt.playlistId = :playlistId
+        ORDER BY pt.position ASC
+    """)
+    suspend fun getTracksForPlaylistOnce(playlistId: String): List<TrackEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertPlaylist(playlist: PlaylistEntity)
+
+    @Query("UPDATE playlists SET name = :name, description = :description WHERE id = :playlistId")
+    suspend fun renamePlaylist(playlistId: String, name: String, description: String)
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun addTrackRefs(refs: List<PlaylistTrackCrossRef>)
@@ -289,8 +342,25 @@ interface PlaylistDao {
     @Query("DELETE FROM playlist_tracks WHERE playlistId = :playlistId AND trackId = :trackId")
     suspend fun removeTrackFromPlaylist(playlistId: String, trackId: String)
 
+    @Query("DELETE FROM playlist_tracks WHERE playlistId = :playlistId")
+    suspend fun deletePlaylistTrackRefs(playlistId: String)
+
     @Query("DELETE FROM playlists WHERE id = :playlistId")
     suspend fun deletePlaylist(playlistId: String)
+
+    @Transaction
+    suspend fun deletePlaylistAndRefs(playlistId: String) {
+        deletePlaylistTrackRefs(playlistId)
+        deletePlaylist(playlistId)
+    }
+
+    @Transaction
+    suspend fun replacePlaylistTrackRefs(playlistId: String, refs: List<PlaylistTrackCrossRef>) {
+        deletePlaylistTrackRefs(playlistId)
+        if (refs.isNotEmpty()) {
+            addTrackRefs(refs)
+        }
+    }
 }
 
 @Dao

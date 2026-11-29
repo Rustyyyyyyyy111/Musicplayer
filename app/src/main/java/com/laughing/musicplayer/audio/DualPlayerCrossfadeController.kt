@@ -16,8 +16,8 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultDataSource
-import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.TransferListener
+import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
@@ -108,10 +108,20 @@ class DualPlayerCrossfadeController(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val mainHandler = Handler(Looper.getMainLooper())
 
-    val eqProcessor = BiquadEqAudioProcessor()
+    internal val eqProcessorA = BiquadEqAudioProcessor()
+    internal val eqProcessorB = BiquadEqAudioProcessor()
+    val eqProcessor: BiquadEqAudioProcessor
+        get() = if (activeSlotA) eqProcessorA else eqProcessorB
+    internal val activeEqProcessor: BiquadEqAudioProcessor
+        get() = if (activeSlotA) eqProcessorA else eqProcessorB
+    internal val standbyEqProcessor: BiquadEqAudioProcessor
+        get() = if (activeSlotA) eqProcessorB else eqProcessorA
 
     private val routingDataSourceFactory = object : DataSource.Factory {
         private val defaultFactory = DefaultDataSource.Factory(context)
+        private val okHttpFactory = OkHttpDataSource.Factory { req ->
+            proxyManager.getStreamHttpClient().newCall(req)
+        }.setUserAgent(YouTubeSessionCookieManager.DEFAULT_USER_AGENT)
         private val tgFactory = TelegramAudioDataSource.Factory(
             telegramCore,
             telegramFileResolver,
@@ -130,21 +140,10 @@ class DualPlayerCrossfadeController(
                 }
 
                 override fun open(dataSpec: DataSpec): Long {
-                    val uriStr = dataSpec.uri.toString()
                     val chosen = when {
                         dataSpec.uri.scheme == "tg" -> tgFactory.createDataSource()
-                        dataSpec.uri.scheme == "http" || dataSpec.uri.scheme == "https" -> {
-                            val ytCookie = proxyManager.getYouTubeCookieHeader(uriStr)
-                            val httpFactory = DefaultHttpDataSource.Factory()
-                                .setUserAgent(YouTubeSessionCookieManager.DEFAULT_USER_AGENT)
-                                .setAllowCrossProtocolRedirects(true)
-                                .setConnectTimeoutMs(HTTP_CONNECT_TIMEOUT_MS)
-                                .setReadTimeoutMs(HTTP_READ_TIMEOUT_MS)
-                            if (!ytCookie.isNullOrBlank()) {
-                                httpFactory.setDefaultRequestProperties(mapOf("Cookie" to ytCookie))
-                            }
-                            httpFactory.createDataSource()
-                        }
+                        dataSpec.uri.scheme == "http" || dataSpec.uri.scheme == "https" ->
+                            okHttpFactory.createDataSource()
                         else -> defaultFactory.createDataSource()
                     }
                     listeners.forEach { chosen.addTransferListener(it) }
@@ -166,11 +165,19 @@ class DualPlayerCrossfadeController(
         }
     }
 
-    private val playerA: ExoPlayer = buildExoPlayer()
+    @Volatile
+    private var released = false
+
+    val isReleased: Boolean
+        get() = released
+
+    private val playerA: ExoPlayer = buildExoPlayer(eqProcessorA)
     private val playerBDelegate = lazy(LazyThreadSafetyMode.NONE) {
-        buildExoPlayer().also { attachListeners(it, isSlotA = false) }
+        buildExoPlayer(eqProcessorB).also { attachListeners(it, isSlotA = false) }
     }
     private val playerB: ExoPlayer by playerBDelegate
+
+    internal fun isStandbyPlayerInitialized(): Boolean = playerBDelegate.isInitialized()
 
     private var activeSlotA = true
     val activePlayer: ExoPlayer
@@ -212,13 +219,15 @@ class DualPlayerCrossfadeController(
     private var sessionTrackedId: String? = null
     private var sessionOutcomeRecorded: Boolean = false
 
+    private var crossfadingIncomingTrack: Track? = null
+
     init {
         attachListeners(playerA, isSlotA = true)
         observePreferences()
         startPositionTicker()
     }
 
-    private fun buildExoPlayer(): ExoPlayer {
+    private fun buildExoPlayer(processor: BiquadEqAudioProcessor): ExoPlayer {
         val renderersFactory = object : DefaultRenderersFactory(context) {
             override fun buildAudioSink(
                 context: Context,
@@ -226,7 +235,7 @@ class DualPlayerCrossfadeController(
                 enableAudioTrackPlaybackParams: Boolean
             ): AudioSink {
                 return DefaultAudioSink.Builder(context)
-                    .setAudioProcessors(arrayOf(eqProcessor))
+                    .setAudioProcessors(arrayOf(processor))
                     .build()
             }
         }
@@ -296,7 +305,7 @@ class DualPlayerCrossfadeController(
         }
     }
 
-    private fun applyTrackDspSettings(track: Track?, eqState: EqState): Float {
+    private fun resolveTrackEqAndGain(track: Track?, eqState: EqState): Pair<EqState, Float> {
         val resolvedEq = if (eqState.autoEqByGenre && track != null && eqState.enabled) {
             val preset = track.genre.defaultEqPreset
             eqState.copy(preset = preset, bandGainsDb = preset.gainsDb)
@@ -304,9 +313,29 @@ class DualPlayerCrossfadeController(
             eqState
         }
         val rawGainDb = track?.let { ReplayGainExtractor.resolvePlaybackLoudnessGainDb(it) } ?: 0f
-        eqProcessor.updateSettings(resolvedEq, rawGainDb)
+        return resolvedEq to rawGainDb
+    }
+
+    private fun applyTrackDspSettings(
+        track: Track?,
+        eqState: EqState,
+        targetProcessor: BiquadEqAudioProcessor? = null
+    ): Float {
+        val (resolvedEq, rawGainDb) = resolveTrackEqAndGain(track, eqState)
+        if (targetProcessor != null) {
+            targetProcessor.updateSettings(resolvedEq, rawGainDb)
+        } else {
+            activeEqProcessor.updateSettings(resolvedEq, rawGainDb)
+            if (isStandbyPlayerInitialized()) {
+                val standbyTrack = if (isCrossfading) crossfadingIncomingTrack else track
+                val (standbyEq, standbyGain) = resolveTrackEqAndGain(standbyTrack, eqState)
+                standbyEqProcessor.updateSettings(standbyEq, standbyGain)
+            }
+        }
         val effectiveGain = if (eqState.loudnessNormalization) rawGainDb else 0f
-        if (_playbackState.value.effectiveReplayGainDb != effectiveGain) {
+        if ((targetProcessor == null || targetProcessor === activeEqProcessor) &&
+            _playbackState.value.effectiveReplayGainDb != effectiveGain
+        ) {
             _playbackState.value = _playbackState.value.copy(effectiveReplayGainDb = effectiveGain)
         }
         return effectiveGain
@@ -434,6 +463,7 @@ class DualPlayerCrossfadeController(
         replayGainJob?.cancel()
         replayGainJob = null
         isCrossfading = false
+        crossfadingIncomingTrack = null
         activeLoadAttempt = 0
         runCatching {
             activePlayer.stop()
@@ -723,6 +753,7 @@ class DualPlayerCrossfadeController(
         autoQueueJob?.cancel()
         replayGainJob?.cancel()
         isCrossfading = false
+        crossfadingIncomingTrack = null
         activeLoadAttempt = attempt
         sessionTrackedId = track.id
         sessionOutcomeRecorded = false
@@ -855,7 +886,7 @@ class DualPlayerCrossfadeController(
         }
     }
 
-    private data class ResolvedPlayableMedia(
+    internal data class ResolvedPlayableMedia(
         val uri: String,
         val updatedTrack: Track,
         val mimeType: String? = null
@@ -877,7 +908,13 @@ class DualPlayerCrossfadeController(
         }
     }
 
-    private suspend fun resolvePlayableMedia(track: Track): Result<ResolvedPlayableMedia> {
+    internal suspend fun resolvePlayableMediaForExternal(track: Track): Result<ResolvedPlayableMedia> =
+        resolvePlayableMedia(track, isExternalRequest = true)
+
+    private suspend fun resolvePlayableMedia(
+        track: Track,
+        isExternalRequest: Boolean = false
+    ): Result<ResolvedPlayableMedia> {
         val candidateLocal = track.localPath
         if (!candidateLocal.isNullOrBlank()) {
             if (candidateLocal.startsWith("content://")) {
@@ -922,7 +959,7 @@ class DualPlayerCrossfadeController(
                 artworkUri = track.artworkUri ?: resolved.artworkUrl,
                 fileName = "${track.title}.${resolved.format.extension}"
             )
-            cacheYouTubeJob = scope.launch(Dispatchers.IO) {
+            val cacheBlock: suspend () -> Unit = {
                 trackDao.updateTrackAudioSpecs(
                     trackId = updatedTrack.id,
                     format = updatedTrack.format.name,
@@ -938,6 +975,11 @@ class DualPlayerCrossfadeController(
                     streamUrl = resolved.streamUrl,
                     httpClient = proxyManager.getStreamHttpClient()
                 )
+            }
+            if (isExternalRequest) {
+                ioScope.launch { cacheBlock() }
+            } else {
+                cacheYouTubeJob = scope.launch(Dispatchers.IO) { cacheBlock() }
             }
             val containerMime = resolveMimeTypeForTrack(updatedTrack, resolved.mimeType)
             return Result.success(ResolvedPlayableMedia(resolved.streamUrl, updatedTrack, containerMime))
@@ -993,6 +1035,65 @@ class DualPlayerCrossfadeController(
     private fun toArtworkUri(raw: String?): Uri? {
         if (raw.isNullOrBlank()) return null
         return if (raw.startsWith("/")) Uri.fromFile(File(raw)) else Uri.parse(raw)
+    }
+
+    internal fun syncExternalPlaybackSelection(
+        tracks: List<Track>,
+        startIndex: Int,
+        startPositionMs: Long = 0L,
+        append: Boolean = false
+    ) {
+        if (tracks.isEmpty()) return
+        scope.launch(Dispatchers.Main.immediate) {
+            if (append && _playbackState.value.queue.isNotEmpty()) {
+                appendTracksToQueue(tracks)
+                return@launch
+            }
+            activePlayJob?.cancel()
+            activePlayJob = null
+            bufferingWatchdogJob?.cancel()
+            bufferingWatchdogJob = null
+            crossfadeJob?.cancel()
+            crossfadeJob = null
+            autoQueueJob?.cancel()
+            autoQueueJob = null
+            replayGainJob?.cancel()
+            replayGainJob = null
+            isCrossfading = false
+            crossfadingIncomingTrack = null
+            activeLoadAttempt = 0
+            standbyIfAllocated()?.let { standby ->
+                standby.stop()
+                standby.clearMediaItems()
+            }
+            val safeIdx = startIndex.coerceIn(0, tracks.lastIndex)
+            val selected = tracks[safeIdx]
+            val posMs = startPositionMs.coerceAtLeast(0L)
+            val durMs = selected.durationMs.coerceAtLeast(0L)
+            sessionTrackedId = selected.id
+            sessionOutcomeRecorded = false
+            _playbackProgress.value = _playbackProgress.value.copy(
+                positionMs = posMs,
+                durationMs = durMs
+            )
+            _playbackState.value = _playbackState.value.copy(
+                currentTrack = selected,
+                queue = tracks,
+                currentIndex = safeIdx,
+                isBuffering = true,
+                positionMs = posMs,
+                durationMs = durMs,
+                errorMessage = null,
+                crossfadeActive = false,
+                sleepFadeOutActive = false
+            )
+            val prefs = settingsDataStore.preferencesFlow.first()
+            applyTrackDspSettings(selected, prefs.eqState)
+            launchReplayGainProbeIfNeeded(selected)
+            ioScope.launch {
+                trackDao.markPlayed(selected.id, System.currentTimeMillis())
+            }
+        }
     }
 
     internal fun buildMediaItem(track: Track, uri: String, mimeType: String? = null): MediaItem {
@@ -1084,6 +1185,35 @@ class DualPlayerCrossfadeController(
                 }
             }
 
+            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                if (isSlotA != activeSlotA || isCrossfading || mediaItem == null) return
+                val state = _playbackState.value
+                if (state.currentTrack?.id == mediaItem.mediaId) return
+                val matchedIdx = state.queue.indexOfFirst { it.id == mediaItem.mediaId }
+                if (matchedIdx < 0) return
+                val nextTrack = state.queue[matchedIdx]
+                sessionTrackedId = nextTrack.id
+                sessionOutcomeRecorded = false
+                _playbackProgress.value = _playbackProgress.value.copy(
+                    positionMs = 0L,
+                    durationMs = nextTrack.durationMs.coerceAtLeast(0L)
+                )
+                _playbackState.value = state.copy(
+                    currentTrack = nextTrack,
+                    currentIndex = matchedIdx,
+                    positionMs = 0L,
+                    durationMs = nextTrack.durationMs.coerceAtLeast(0L)
+                )
+                scope.launch {
+                    val prefs = settingsDataStore.preferencesFlow.first()
+                    applyTrackDspSettings(nextTrack, prefs.eqState)
+                }
+                launchReplayGainProbeIfNeeded(nextTrack)
+                ioScope.launch {
+                    trackDao.markPlayed(nextTrack.id, System.currentTimeMillis())
+                }
+            }
+
             override fun onPlayerError(error: PlaybackException) {
                 if (isSlotA != activeSlotA) return
                 bufferingWatchdogJob?.cancel()
@@ -1118,7 +1248,12 @@ class DualPlayerCrossfadeController(
         tickerJob = scope.launch {
             var tickCount = 0
             while (true) {
-                delay(250L)
+                val pollIntervalMs = if (_playbackState.value.isPlaying || activePlayer.isPlaying || isCrossfading) {
+                    250L
+                } else {
+                    750L
+                }
+                delay(pollIntervalMs)
                 val p = activePlayer
                 val pos = p.currentPosition.coerceAtLeast(0L)
                 val currentlyPlaying = p.isPlaying
@@ -1202,6 +1337,10 @@ class DualPlayerCrossfadeController(
             val resolvedNextTrack = resolvedNext.updatedTrack
             val outgoing = activePlayer
             val incoming = standbyPlayer
+            val incomingProcessor = standbyEqProcessor
+            crossfadingIncomingTrack = resolvedNextTrack
+            val crossfadePrefs = settingsDataStore.preferencesFlow.first()
+            applyTrackDspSettings(resolvedNextTrack, crossfadePrefs.eqState, targetProcessor = incomingProcessor)
 
             incoming.volume = 0f
             incoming.setMediaItem(buildMediaItem(resolvedNextTrack, resolvedNext.uri, resolvedNext.mimeType))
@@ -1225,6 +1364,7 @@ class DualPlayerCrossfadeController(
             incoming.volume = 1f
             activeSlotA = !activeSlotA
             isCrossfading = false
+            crossfadingIncomingTrack = null
             onActivePlayerChanged?.invoke(activePlayer)
 
             val updatedTimerLeft = if (_playbackState.value.sleepTimerMode == SleepTimerMode.AFTER_N_TRACKS) {
@@ -1277,7 +1417,61 @@ class DualPlayerCrossfadeController(
         }
     }
 
+    /**
+     * Stops active playback and releases transient playback jobs/media items without destroying
+     * the Application-scoped ExoPlayer instance so UI/service/widgets can resume later cleanly.
+     */
+    fun stopPlayback() {
+        activePlayJob?.cancel()
+        activePlayJob = null
+        bufferingWatchdogJob?.cancel()
+        bufferingWatchdogJob = null
+        cacheYouTubeJob?.cancel()
+        cacheYouTubeJob = null
+        crossfadeJob?.cancel()
+        crossfadeJob = null
+        autoQueueJob?.cancel()
+        autoQueueJob = null
+        replayGainJob?.cancel()
+        replayGainJob = null
+        isCrossfading = false
+        crossfadingIncomingTrack = null
+        activeLoadAttempt = 0
+        runCatching {
+            activePlayer.stop()
+            activePlayer.clearMediaItems()
+            activePlayer.volume = 1f
+        }
+        runCatching {
+            standbyIfAllocated()?.let {
+                it.stop()
+                it.clearMediaItems()
+                it.volume = 1f
+            }
+        }
+        _playbackProgress.value = _playbackProgress.value.copy(positionMs = 0L)
+        _playbackState.value = _playbackState.value.copy(
+            isPlaying = false,
+            isBuffering = false,
+            crossfadeActive = false,
+            positionMs = 0L
+        )
+    }
+
+    internal fun clearStandbyIfIdle() {
+        if (_playbackState.value.isPlaying || isCrossfading) return
+        runCatching {
+            standbyIfAllocated()?.let {
+                it.stop()
+                it.clearMediaItems()
+                it.volume = 1f
+            }
+        }
+    }
+
     fun release() {
+        if (released) return
+        released = true
         activePlayJob?.cancel()
         bufferingWatchdogJob?.cancel()
         cacheYouTubeJob?.cancel()

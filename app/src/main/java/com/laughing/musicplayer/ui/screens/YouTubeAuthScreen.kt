@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.graphics.Bitmap
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -184,7 +185,7 @@ fun YouTubeAuthScreen(
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = "Phiên YouTube Music đã sẵn sàng (cookies.txt đã được tiêm vào trình phát & tải về).",
+                        text = "Phiên YouTube Music đã sẵn sàng (được lưu mã hóa an toàn cho trình phát & tải về).",
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.Medium,
                         color = colors.textPrimary
@@ -213,7 +214,6 @@ fun YouTubeAuthScreen(
                         settings.apply {
                             javaScriptEnabled = true
                             domStorageEnabled = true
-                            databaseEnabled = true
                             useWideViewPort = true
                             loadWithOverviewMode = true
                             mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
@@ -235,6 +235,14 @@ fun YouTubeAuthScreen(
 
                         webChromeClient = WebChromeClient()
                         webViewClient = object : WebViewClient() {
+                            override fun shouldOverrideUrlLoading(
+                                view: WebView?,
+                                request: WebResourceRequest?
+                            ): Boolean {
+                                val targetUrl = request?.url?.toString()
+                                return !YouTubeSessionCookieManager.isAllowedAuthWebViewUrl(targetUrl)
+                            }
+
                             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                                 isPageLoading = true
                             }

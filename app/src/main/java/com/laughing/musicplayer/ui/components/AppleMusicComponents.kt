@@ -29,14 +29,19 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Download
@@ -49,12 +54,16 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -81,6 +90,7 @@ import coil.size.Precision
 import com.laughing.musicplayer.R
 import com.laughing.musicplayer.core.model.DownloadStatus
 import com.laughing.musicplayer.core.model.MusicSource
+import com.laughing.musicplayer.core.model.PlaylistItem
 import com.laughing.musicplayer.core.model.ThemeMode
 import com.laughing.musicplayer.core.model.Track
 import com.laughing.musicplayer.core.model.toAudioQualityDisplay
@@ -555,6 +565,7 @@ fun TrackRowItem(
     onAddToQueue: () -> Unit,
     onDeleteLocal: () -> Unit,
     onEditGenre: (() -> Unit)? = null,
+    onAddToPlaylist: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val colors = LocalMusicPlayerColors.current
@@ -657,6 +668,19 @@ fun TrackRowItem(
                                 onAddToQueue()
                             }
                         )
+                        if (onAddToPlaylist != null) {
+                            DropdownMenuItem(
+                                text = { Text("Thêm vào Playlist") },
+                                leadingIcon = {
+                                    Icon(Icons.AutoMirrored.Filled.PlaylistAdd, contentDescription = null)
+                                },
+                                modifier = Modifier.testTag("add_to_playlist_btn_${track.id}"),
+                                onClick = {
+                                    menuExpanded = false
+                                    onAddToPlaylist()
+                                }
+                            )
+                        }
                         if (track.source != MusicSource.OFFLINE) {
                             when (track.downloadStatus) {
                                 DownloadStatus.COMPLETED -> {
@@ -731,4 +755,136 @@ fun formatDurationMs(ms: Long): String {
     val min = totalSec / 60L
     val sec = totalSec % 60L
     return "%d:%02d".format(min, sec)
+}
+
+@Composable
+fun AddToPlaylistDialog(
+    track: Track,
+    playlists: List<PlaylistItem>,
+    onDismiss: () -> Unit,
+    onSelectPlaylist: (PlaylistItem) -> Unit,
+    onCreateAndAdd: (String) -> Unit
+) {
+    val colors = LocalMusicPlayerColors.current
+    var newPlaylistName by remember { mutableStateOf("") }
+    val userPlaylists = remember(playlists) { playlists.filter { !it.isSmartMix } }
+
+    AppleAlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text("Thêm vào Playlist")
+                Text(
+                    text = "${track.title} • ${track.artist}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.textSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("add_to_playlist_dialog"),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedTextField(
+                        value = newPlaylistName,
+                        onValueChange = { newPlaylistName = it },
+                        label = { Text("Tạo playlist mới") },
+                        singleLine = true,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("playlist_create_inline_input")
+                    )
+                    IconButton(
+                        onClick = {
+                            val trimmed = newPlaylistName.trim()
+                            if (trimmed.isNotEmpty()) {
+                                onCreateAndAdd(trimmed)
+                                onDismiss()
+                            }
+                        },
+                        enabled = newPlaylistName.isNotBlank(),
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("playlist_create_inline_confirm")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Add,
+                            contentDescription = "Tạo và thêm vào playlist",
+                            tint = if (newPlaylistName.isNotBlank()) colors.accent else colors.textSecondary
+                        )
+                    }
+                }
+
+                HorizontalDivider(color = colors.divider)
+
+                if (userPlaylists.isEmpty()) {
+                    Text(
+                        text = "Chưa có playlist nào. Nhập tên ở trên để tạo playlist mới.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.textSecondary,
+                        modifier = Modifier.padding(vertical = 8.dp)
+                    )
+                } else {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 260.dp)
+                    ) {
+                        items(userPlaylists, key = { it.id }) { pl ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 52.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable {
+                                        onSelectPlaylist(pl)
+                                        onDismiss()
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 6.dp)
+                                    .testTag("add_to_playlist_option_${pl.id}"),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                ArtworkImage(
+                                    artworkUri = pl.artworkUri,
+                                    contentDescription = pl.name,
+                                    modifier = Modifier.size(40.dp),
+                                    cornerRadius = 10.dp
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = pl.name,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = colors.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "${pl.trackCount} bài",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.textSecondary
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Đóng")
+            }
+        }
+    )
 }

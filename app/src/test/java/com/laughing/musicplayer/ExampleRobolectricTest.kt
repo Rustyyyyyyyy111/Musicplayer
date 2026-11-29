@@ -408,14 +408,15 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun youtubeSessionCookieManagerPersistsCookiesTxtAndScopesDomains() {
+    fun youtubeSessionCookieManagerStoresEncryptedCookiesWithoutPlaintextFileAndScopesDomains() {
         runBlocking {
             val context = ApplicationProvider.getApplicationContext<Context>()
             val db = Room.inMemoryDatabaseBuilder(context, MusicPlayerDatabase::class.java)
                 .allowMainThreadQueries()
                 .build()
             val logger = ActivityLogger(db.activityLogDao())
-            val creds = SecureCredentialStore(context)
+            val keyGen = javax.crypto.KeyGenerator.getInstance("AES").apply { init(256) }
+            val creds = SecureCredentialStore(context, keyGen.generateKey())
             val settings = SettingsDataStore(context, creds)
             val manager = com.laughing.musicplayer.data.youtube.YouTubeSessionCookieManager(
                 context = context,
@@ -424,25 +425,35 @@ class ExampleRobolectricTest {
                 logger = logger
             )
 
+            // Seed a legacy plaintext cookies.txt file and ensure warmUp() removes it
+            val legacyCookiesFile = manager.getCookiesTxtFile()
+            legacyCookiesFile.writeText("legacy=plaintext")
+            assertTrue(legacyCookiesFile.exists())
+            manager.warmUp()
+            assertFalse("warmUp must remove legacy plaintext cookies.txt", legacyCookiesFile.exists())
+
             val saved = manager.saveRawCookieHeaderForTesting("PREF=tz=Asia.Ho_Chi_Minh; SAPISID=test_sapisid_123; SID=test_sid_456")
             assertTrue(saved)
             assertTrue(manager.hasActiveCookies())
             assertTrue(settings.preferencesFlow.first().isYouTubeLoggedIn)
 
-            val cookiesFile = manager.getCookiesTxtFile()
-            assertTrue(cookiesFile.exists())
-            val content = cookiesFile.readText()
-            assertTrue(content.contains("# Netscape HTTP Cookie File"))
-            assertTrue(content.contains(".music.youtube.com"))
-            assertTrue(content.contains("SAPISID\ttest_sapisid_123"))
+            // Cookies must NEVER be written to plaintext cookies.txt
+            assertFalse("Plaintext cookies.txt must not be created", legacyCookiesFile.exists())
 
             assertNotNull(manager.getCookieHeaderForUrl("https://music.youtube.com/youtubei/v1/browse"))
             assertNotNull(manager.getCookieHeaderForUrl("https://rr3---sn-test.googlevideo.com/videoplayback"))
             assertEquals(null, manager.getCookieHeaderForUrl("https://example.com/private"))
 
+            // WebView auth origin allowlist checks
+            assertTrue(com.laughing.musicplayer.data.youtube.YouTubeSessionCookieManager.isAllowedAuthWebViewUrl("https://music.youtube.com"))
+            assertTrue(com.laughing.musicplayer.data.youtube.YouTubeSessionCookieManager.isAllowedAuthWebViewUrl("https://accounts.google.com/v3/signin"))
+            assertFalse(com.laughing.musicplayer.data.youtube.YouTubeSessionCookieManager.isAllowedAuthWebViewUrl("http://music.youtube.com"))
+            assertFalse(com.laughing.musicplayer.data.youtube.YouTubeSessionCookieManager.isAllowedAuthWebViewUrl("https://evil.example.com/phish"))
+            assertFalse(com.laughing.musicplayer.data.youtube.YouTubeSessionCookieManager.isAllowedAuthWebViewUrl("https://user@music.youtube.com/"))
+
             manager.clearSession()
             assertFalse(manager.hasActiveCookies())
-            assertFalse(cookiesFile.exists())
+            assertFalse(legacyCookiesFile.exists())
             assertFalse(settings.preferencesFlow.first().isYouTubeLoggedIn)
             db.close()
         }
@@ -1518,6 +1529,36 @@ class ExampleRobolectricTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("setting_public_tg_channels").assertDoesNotExist()
         composeRule.onNodeWithText("Kênh Telegram công khai").assertDoesNotExist()
+    }
+
+    @Test
+    fun telegramCoreTreatsPlaceholderBuildConfigAsUnconfiguredAndSupportsCustomFallback() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, MusicPlayerDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        val testAesKey = javax.crypto.KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
+        val credentialStore = SecureCredentialStore(context, testAesKey)
+        credentialStore.putSecret("tg_custom_api_id", "")
+        credentialStore.putSecret("tg_custom_api_hash", "")
+        val core = com.laughing.musicplayer.data.telegram.TelegramCore(
+            context = context,
+            credentialStore = credentialStore,
+            logger = ActivityLogger(db.activityLogDao())
+        )
+
+        if (BuildConfig.TELEGRAM_API_HASH.isBlank() ||
+            BuildConfig.TELEGRAM_API_HASH == "YOUR_TELEGRAM_API_HASH" ||
+            (BuildConfig.TELEGRAM_API_ID.toIntOrNull() ?: 0) <= 0
+        ) {
+            assertFalse(core.hasValidApiCredentials())
+            assertEquals(null, core.getResolvedApiCredentials())
+
+            core.saveCustomApiCredentials(123456, "abc123def456")
+            assertTrue(core.hasValidApiCredentials())
+            assertEquals(123456 to "abc123def456", core.getResolvedApiCredentials())
+        }
+        db.close()
     }
 }
 

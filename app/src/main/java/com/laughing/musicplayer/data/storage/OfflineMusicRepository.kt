@@ -4,6 +4,7 @@ import android.content.ContentUris
 import android.content.Context
 import android.net.Uri
 import android.os.Build
+import android.os.Environment
 import android.provider.MediaStore
 import androidx.documentfile.provider.DocumentFile
 import com.laughing.musicplayer.core.model.AudioFormat
@@ -112,6 +113,7 @@ class OfflineMusicRepository(
         }
 
         val count = upsertAndMergeOfflineTracks(discovered)
+        reconcileMissingOfflineTracks(discovered)
         logger.log("OFFLINE", "INFO", "Đã quét xong toàn bộ thiết bị: tìm thấy $count bài hát")
         count
     }
@@ -541,12 +543,90 @@ class OfflineMusicRepository(
         }
 
         if (legacyIdsToDelete.isNotEmpty()) {
-            trackDao.deleteTracksByIds(legacyIdsToDelete.toList())
+            trackDao.deleteTracksAndRefs(legacyIdsToDelete.toList())
         }
         if (entities.isNotEmpty()) {
             trackDao.upsertTracks(entities)
         }
         return entities.size
+    }
+
+    private suspend fun reconcileMissingOfflineTracks(discovered: List<Track>): Int {
+        val discoveredIds = discovered.mapTo(HashSet()) { it.id }
+        val candidates = trackDao.getAllTracksOnce().filter {
+            it.source == MusicSource.OFFLINE.name && it.id !in discoveredIds
+        }
+        if (candidates.isEmpty()) return 0
+
+        val externalRootPath = runCatching {
+            Environment.getExternalStorageDirectory().canonicalPath
+        }.getOrNull()
+        val hasAllFiles = storageManager.hasAllFilesAccessPermission()
+        val hasAudioRead = storageManager.hasAudioReadPermission()
+
+        val staleIds = mutableListOf<String>()
+        for (entity in candidates) {
+            val rawPath = entity.localPath?.takeIf { it.isNotBlank() }
+                ?: entity.streamUri?.takeIf { it.isNotBlank() }
+                ?: continue
+
+            val isMissing = if (rawPath.startsWith("content://")) {
+                val uri = Uri.parse(rawPath)
+                if (uri.authority == MediaStore.AUTHORITY && !hasAudioRead) {
+                    false
+                } else {
+                    var permissionDenied = false
+                    val afdExists: Boolean = try {
+                        context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { true } ?: false
+                    } catch (_: SecurityException) {
+                        permissionDenied = true
+                        true
+                    } catch (_: java.io.FileNotFoundException) {
+                        false
+                    } catch (_: Throwable) {
+                        // Transient provider failure: do not treat as conclusively deleted
+                        true
+                    }
+                    if (permissionDenied || afdExists) {
+                        false
+                    } else {
+                        val docExists = runCatching {
+                            DocumentFile.fromSingleUri(context, uri)?.exists() == true
+                        }.getOrDefault(false)
+                        !docExists
+                    }
+                }
+            } else {
+                val fsPath = if (rawPath.startsWith("file://")) {
+                    Uri.parse(rawPath).path ?: rawPath
+                } else {
+                    rawPath
+                }
+                val file = File(fsPath)
+                if (file.exists()) {
+                    false
+                } else {
+                    val canonicalOrAbs = runCatching { file.canonicalPath }.getOrDefault(file.absolutePath)
+                    val isUnderSharedExternal = externalRootPath != null &&
+                        canonicalOrAbs.startsWith(externalRootPath)
+                    val canVerifyPath = Build.VERSION.SDK_INT < Build.VERSION_CODES.R ||
+                        hasAllFiles ||
+                        !isUnderSharedExternal ||
+                        file.parentFile?.canRead() == true
+                    canVerifyPath
+                }
+            }
+
+            if (isMissing) {
+                staleIds += entity.id
+            }
+        }
+
+        if (staleIds.isNotEmpty()) {
+            trackDao.deleteTracksAndRefs(staleIds)
+            logger.log("OFFLINE", "INFO", "Đã dọn ${staleIds.size} bài hát Offline không còn tồn tại trên thiết bị")
+        }
+        return staleIds.size
     }
 
     private fun parseArtistTitleFromFilename(fileName: String): Pair<String, String> {

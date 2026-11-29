@@ -148,6 +148,7 @@ class YouTubeDownloadWorker(
         val offlineRepository = container.offlineMusicRepository
         val proxyManager = container.networkProxyManager
         val logger = container.activityLogger
+        runCatching { proxyManager.refreshHttpClient() }
 
         val taskId = "dl_$trackId"
         val notificationId = YouTubeDownloadNotificationHelper.progressNotificationIdFor(trackId)

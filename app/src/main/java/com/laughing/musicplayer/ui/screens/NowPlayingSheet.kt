@@ -1,6 +1,10 @@
 package com.laughing.musicplayer.ui.screens
 
+import android.app.Activity
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.IntentSenderRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.EnterTransition
@@ -52,9 +56,9 @@ import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Lyrics
 import androidx.compose.material.icons.filled.MoreHoriz
+import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.QueueMusic
 import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.RepeatOne
 import androidx.compose.material.icons.filled.Search
@@ -116,7 +120,9 @@ import com.laughing.musicplayer.core.model.RepeatMode
 import com.laughing.musicplayer.core.model.SleepTimerMode
 import com.laughing.musicplayer.core.model.Track
 import com.laughing.musicplayer.core.model.LyricLine
+import com.laughing.musicplayer.data.storage.AudioTagEditRequest
 import com.laughing.musicplayer.data.storage.AudioTagEditResult
+import com.laughing.musicplayer.ui.components.AddToPlaylistDialog
 import com.laughing.musicplayer.ui.components.ArtworkImage
 import com.laughing.musicplayer.ui.components.AudioQualityBadge
 import com.laughing.musicplayer.ui.components.CastPickerSheet
@@ -159,6 +165,7 @@ fun NowPlayingSheet(
     val sleepCalmLockEnabled by viewModel.sleepCalmLockEnabled.collectAsStateWithLifecycle()
     val trackTechnicalInfo by viewModel.trackTechnicalInfo.collectAsStateWithLifecycle()
     val isSavingTags by viewModel.isSavingTrackTags.collectAsStateWithLifecycle()
+    val playlists by viewModel.playlists.collectAsStateWithLifecycle()
     val rawTrack = playback.currentTrack ?: return
     val track = remember(rawTrack, allTracks) {
         allTracks.firstOrNull { it.id == rawTrack.id } ?: rawTrack
@@ -173,10 +180,29 @@ fun NowPlayingSheet(
     var showEditTagsSheet by remember { mutableStateOf(false) }
     var showCastPickerSheet by remember { mutableStateOf(false) }
     var showLyricsSearchDialog by remember { mutableStateOf(false) }
+    var showAddToPlaylistDialog by remember { mutableStateOf(false) }
+    var pendingTagEditRetry by remember { mutableStateOf<Pair<Track, AudioTagEditRequest>?>(null) }
+
+    val tagWritePermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartIntentSenderForResult()
+    ) { activityResult ->
+        val pending = pendingTagEditRetry
+        pendingTagEditRetry = null
+        if (activityResult.resultCode == Activity.RESULT_OK && pending != null) {
+            viewModel.saveOfflineTrackTags(pending.first, pending.second) { retryResult ->
+                if (retryResult is AudioTagEditResult.Success) {
+                    showEditTagsSheet = false
+                }
+            }
+        } else if (pending != null) {
+            viewModel.postStatusMessage("Chưa cấp quyền ghi tệp âm thanh")
+        }
+    }
 
     BackHandler(enabled = true) {
         when {
             sleepCalmLockEnabled -> viewModel.postStatusMessage("Nhấn giữ nút Mở khóa 1.5 giây để tắt Chế độ ngủ dịu mắt")
+            showAddToPlaylistDialog -> showAddToPlaylistDialog = false
             showCastPickerSheet -> showCastPickerSheet = false
             showEditTagsSheet -> showEditTagsSheet = false
             showSleepModeSheet -> showSleepModeSheet = false
@@ -578,7 +604,7 @@ fun NowPlayingSheet(
                         )
                     }
                     IconButton(onClick = { showQueueSheet = true }, modifier = Modifier.size(48.dp)) {
-                        Icon(Icons.Filled.QueueMusic, contentDescription = "Hàng đợi", tint = Color.White.copy(alpha = 0.80f))
+                        Icon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = "Hàng đợi", tint = Color.White.copy(alpha = 0.80f))
                     }
                 }
             }
@@ -633,6 +659,10 @@ fun NowPlayingSheet(
             onOpenEditTags = {
                 showMoreSheet = false
                 showEditTagsSheet = true
+            },
+            onAddToPlaylist = {
+                showMoreSheet = false
+                showAddToPlaylistDialog = true
             }
         )
     }
@@ -684,12 +714,30 @@ fun NowPlayingSheet(
         EditTagsSheet(
             track = track,
             isSaving = isSavingTags,
-            onDismiss = { showEditTagsSheet = false },
+            onDismiss = {
+                pendingTagEditRetry = null
+                showEditTagsSheet = false
+            },
             onDownloadOfflineFirst = { viewModel.downloadTrack(track) },
             onSaveTags = { req ->
                 viewModel.saveOfflineTrackTags(track, req) { result ->
-                    if (result is AudioTagEditResult.Success) {
-                        showEditTagsSheet = false
+                    when (result) {
+                        is AudioTagEditResult.Success -> {
+                            pendingTagEditRetry = null
+                            showEditTagsSheet = false
+                        }
+                        is AudioTagEditResult.RequiresPermission -> {
+                            pendingTagEditRetry = track to req
+                            runCatching {
+                                tagWritePermissionLauncher.launch(
+                                    IntentSenderRequest.Builder(result.intentSender).build()
+                                )
+                            }.onFailure {
+                                pendingTagEditRetry = null
+                                viewModel.postStatusMessage("Không thể mở hộp thoại cấp quyền ghi tệp")
+                            }
+                        }
+                        else -> Unit
                     }
                 }
             }
@@ -705,6 +753,16 @@ fun NowPlayingSheet(
             onDisconnectCast = { viewModel.disconnectCast() },
             onOpenSystemAudioOutput = { viewModel.openSystemAudioOutput(context) },
             onOpenBluetoothSettings = { viewModel.openBluetoothSettings(context) }
+        )
+    }
+
+    if (showAddToPlaylistDialog) {
+        AddToPlaylistDialog(
+            track = track,
+            playlists = playlists,
+            onDismiss = { showAddToPlaylistDialog = false },
+            onSelectPlaylist = { pl -> viewModel.addTrackToPlaylist(pl.id, track) },
+            onCreateAndAdd = { name -> viewModel.createPlaylistAndAddTrack(name, track) }
         )
     }
 

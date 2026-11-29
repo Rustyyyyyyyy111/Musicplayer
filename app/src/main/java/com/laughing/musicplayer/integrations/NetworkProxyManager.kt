@@ -22,6 +22,8 @@ class NetworkProxyManager(
     private val youTubeCookieManager: YouTubeSessionCookieManager,
     private val logger: ActivityLogger
 ) {
+    private val clientLock = Any()
+
     @Volatile
     private var cachedConfig: ProxyConfig = ProxyConfig()
 
@@ -31,16 +33,25 @@ class NetworkProxyManager(
     @Volatile
     private var cachedStreamClient: OkHttpClient? = null
 
-    fun getHttpClient(): OkHttpClient = cachedClient ?: synchronized(this) {
-        cachedClient ?: buildClient(cachedConfig).also { cachedClient = it }
+    @Volatile
+    private var currentSocksAuthenticator: java.net.Authenticator? = null
+
+    fun getHttpClient(): OkHttpClient = cachedClient ?: synchronized(clientLock) {
+        cachedClient ?: run {
+            applySocksAuthenticator(cachedConfig)
+            buildClient(cachedConfig).also { cachedClient = it }
+        }
     }
 
-    fun getStreamHttpClient(): OkHttpClient = cachedStreamClient ?: synchronized(this) {
-        cachedStreamClient ?: buildStreamClient(cachedConfig).also { cachedStreamClient = it }
+    fun getStreamHttpClient(): OkHttpClient = cachedStreamClient ?: synchronized(clientLock) {
+        cachedStreamClient ?: run {
+            applySocksAuthenticator(cachedConfig)
+            buildStreamClient(cachedConfig).also { cachedStreamClient = it }
+        }
     }
 
     suspend fun warmUp() = withContext(Dispatchers.IO) {
-        getHttpClient()
+        refreshHttpClient()
         getStreamHttpClient()
     }
 
@@ -48,18 +59,48 @@ class NetworkProxyManager(
 
     suspend fun refreshHttpClient(): OkHttpClient {
         val config = settingsDataStore.preferencesFlow.first().proxyConfig
-        if (config != cachedConfig || cachedClient == null) {
-            cachedConfig = config
-            cachedClient = buildClient(config)
-            cachedStreamClient = buildStreamClient(config)
+        synchronized(clientLock) {
+            if (config != cachedConfig || cachedClient == null || cachedStreamClient == null) {
+                swapClientsLocked(config)
+            }
         }
         return getHttpClient()
     }
 
     fun rebuildClients() {
-        cachedClient = buildClient(cachedConfig)
-        cachedStreamClient = buildStreamClient(cachedConfig)
+        synchronized(clientLock) {
+            swapClientsLocked(cachedConfig)
+        }
     }
+
+    private fun swapClientsLocked(config: ProxyConfig) {
+        val oldClient = cachedClient
+        val oldStreamClient = cachedStreamClient
+        cachedConfig = config
+        applySocksAuthenticator(config)
+        cachedClient = buildClient(config)
+        cachedStreamClient = buildStreamClient(config)
+        runCatching { oldClient?.connectionPool?.evictAll() }
+        runCatching { oldStreamClient?.connectionPool?.evictAll() }
+    }
+
+    private fun applySocksAuthenticator(config: ProxyConfig) {
+        val needsSocksAuth = config.type == ProxyType.SOCKS5 &&
+            config.host.isNotBlank() &&
+            config.port in 1..65535 &&
+            config.username.isNotBlank()
+        if (needsSocksAuth) {
+            val auth = createScopedSocksAuthenticator(config)
+            currentSocksAuthenticator = auth
+            java.net.Authenticator.setDefault(auth)
+        } else if (currentSocksAuthenticator != null) {
+            currentSocksAuthenticator = null
+            java.net.Authenticator.setDefault(null)
+        }
+    }
+
+    internal fun getInstalledSocksAuthenticatorForTesting(): java.net.Authenticator? =
+        currentSocksAuthenticator
 
     fun buildClient(config: ProxyConfig): OkHttpClient = buildConfiguredClient(
         config = config,
@@ -121,31 +162,19 @@ class NetworkProxyManager(
                 ProxyType.NONE -> Proxy.Type.DIRECT
             }
             builder.proxy(Proxy(javaType, InetSocketAddress(config.host.trim(), config.port)))
-            if (config.username.isNotBlank()) {
-                val credential = Credentials.basic(config.username, config.password)
-                if (config.type == ProxyType.HTTP) {
-                    builder.proxyAuthenticator(Authenticator { _, response ->
-                        response.request.newBuilder()
-                            .header("Proxy-Authorization", credential)
-                            .build()
-                    })
-                } else {
-                    java.net.Authenticator.setDefault(object : java.net.Authenticator() {
-                        override fun getPasswordAuthentication(): java.net.PasswordAuthentication {
-                            return java.net.PasswordAuthentication(
-                                config.username,
-                                config.password.toCharArray()
-                            )
-                        }
-                    })
-                }
+            if (config.type == ProxyType.HTTP && config.username.isNotBlank()) {
+                builder.proxyAuthenticator(buildHttpProxyAuthenticator(config.username, config.password))
             }
         }
         return builder.build()
     }
 
     suspend fun testProxyConnection(config: ProxyConfig): Result<Long> = withContext(Dispatchers.IO) {
+        val previousConfig = cachedConfig
         runCatching {
+            synchronized(clientLock) {
+                applySocksAuthenticator(config)
+            }
             val client = buildStreamClient(config)
             val start = System.currentTimeMillis()
             val req = Request.Builder()
@@ -162,6 +191,56 @@ class NetworkProxyManager(
             elapsed
         }.onFailure { err ->
             logger.log("PROXY", "ERROR", "Kiểm tra Proxy thất bại: ${err.message}")
+        }.also {
+            synchronized(clientLock) {
+                applySocksAuthenticator(previousConfig)
+            }
+        }
+    }
+
+    companion object {
+        private const val MAX_PROXY_AUTH_ATTEMPTS = 2
+
+        internal fun buildHttpProxyAuthenticator(username: String, password: String): Authenticator {
+            val credential = Credentials.basic(username, password)
+            return Authenticator { _, response ->
+                if (responseCount(response) >= MAX_PROXY_AUTH_ATTEMPTS) {
+                    return@Authenticator null
+                }
+                if (response.request.header("Proxy-Authorization") == credential) {
+                    return@Authenticator null
+                }
+                response.request.newBuilder()
+                    .header("Proxy-Authorization", credential)
+                    .build()
+            }
+        }
+
+        private fun responseCount(response: okhttp3.Response): Int {
+            var count = 1
+            var prior = response.priorResponse
+            while (prior != null) {
+                count++
+                prior = prior.priorResponse
+            }
+            return count
+        }
+
+        internal fun createScopedSocksAuthenticator(config: ProxyConfig): java.net.Authenticator {
+            val expectedHost = config.host.trim()
+            val expectedPort = config.port
+            val username = config.username
+            val passwordChars = config.password.toCharArray()
+            return object : java.net.Authenticator() {
+                override fun getPasswordAuthentication(): java.net.PasswordAuthentication? {
+                    if (requestorType != RequestorType.PROXY) return null
+                    val reqHost = requestingHost?.trim()
+                    val hostMatches = reqHost.equals(expectedHost, ignoreCase = true) ||
+                        requestingSite?.hostName.equals(expectedHost, ignoreCase = true)
+                    if (!hostMatches || requestingPort != expectedPort) return null
+                    return java.net.PasswordAuthentication(username, passwordChars.copyOf())
+                }
+            }
         }
     }
 }

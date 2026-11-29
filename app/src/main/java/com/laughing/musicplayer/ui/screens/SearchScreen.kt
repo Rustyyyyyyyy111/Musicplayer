@@ -65,6 +65,7 @@ import com.laughing.musicplayer.core.model.UnifiedSearchTab
 import com.laughing.musicplayer.data.youtube.YouTubeCollectionResult
 import com.laughing.musicplayer.data.youtube.YouTubeExploreMood
 import com.laughing.musicplayer.data.youtube.YouTubeSearchTab
+import com.laughing.musicplayer.ui.components.AddToPlaylistDialog
 import com.laughing.musicplayer.ui.components.AppleCard
 import com.laughing.musicplayer.ui.components.ArtworkImage
 import com.laughing.musicplayer.ui.components.TrackRowItem
@@ -775,6 +776,8 @@ private fun UnifiedTrackRow(
     onPlayOverride: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
+    var showAddToPlaylist by remember { mutableStateOf(false) }
+
     TrackRowItem(
         track = track,
         isCurrent = currentTrackId == track.id,
@@ -783,8 +786,20 @@ private fun UnifiedTrackRow(
         onDownload = { viewModel.downloadTrack(track) },
         onAddToQueue = { viewModel.addToQueueNext(track) },
         onDeleteLocal = { viewModel.deleteLocalTrackOnly(track) },
+        onAddToPlaylist = { showAddToPlaylist = true },
         modifier = modifier
     )
+
+    if (showAddToPlaylist) {
+        val playlists by viewModel.playlists.collectAsStateWithLifecycle()
+        AddToPlaylistDialog(
+            track = track,
+            playlists = playlists,
+            onDismiss = { showAddToPlaylist = false },
+            onSelectPlaylist = { pl -> viewModel.addTrackToPlaylist(pl.id, track) },
+            onCreateAndAdd = { name -> viewModel.createPlaylistAndAddTrack(name, track) }
+        )
+    }
 }
 
 internal fun buildVoiceSearchIntent(locale: Locale = Locale.getDefault()): Intent {

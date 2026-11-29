@@ -27,6 +27,7 @@ import com.laughing.musicplayer.data.telegram.TelegramFileResolver
 import com.laughing.musicplayer.data.telegram.TelegramForumTopics
 import com.laughing.musicplayer.data.telegram.TelegramMessageScanner
 import com.laughing.musicplayer.data.telegram.TelegramMusicRepository
+import com.laughing.musicplayer.data.telegram.TelegramRateLimiter
 import com.laughing.musicplayer.data.youtube.YouTubeDownloadManager
 import com.laughing.musicplayer.data.youtube.YouTubeMusicRepository
 import com.laughing.musicplayer.data.youtube.YouTubeSessionCookieManager
@@ -74,7 +75,8 @@ class AppContainer(context: Context) {
         activityLogger
     )
 
-    val telegramCore = TelegramCore(appContext, credentialStore, activityLogger)
+    val telegramRateLimiter = TelegramRateLimiter(settingsDataStore, activityLogger)
+    val telegramCore = TelegramCore(appContext, credentialStore, activityLogger, telegramRateLimiter)
     val telegramAuthentication = TelegramAuthentication(
         telegramCore,
         settingsDataStore,
@@ -96,14 +98,16 @@ class AppContainer(context: Context) {
         telegramCore,
         database.telegramDao(),
         database.trackDao(),
-        activityLogger
+        activityLogger,
+        telegramRateLimiter
     )
     val telegramChatBrowser = TelegramChatBrowser(
         telegramCore,
         telegramForumTopics,
         database.telegramDao(),
         database.trackDao(),
-        activityLogger
+        activityLogger,
+        telegramRateLimiter
     )
     val telegramMessageScanner = TelegramMessageScanner(
         telegramCore,
@@ -112,7 +116,8 @@ class AppContainer(context: Context) {
         database.telegramDao(),
         settingsDataStore,
         storageManager,
-        activityLogger
+        activityLogger,
+        telegramRateLimiter
     )
     val telegramMusicRepository = TelegramMusicRepository(
         appContext,
@@ -123,7 +128,8 @@ class AppContainer(context: Context) {
         database.trackDao(),
         database.downloadCacheDao(),
         storageManager,
-        activityLogger
+        activityLogger,
+        telegramRateLimiter
     )
 
     val youTubeMusicRepository = YouTubeMusicRepository(networkProxyManager, database.trackDao(), activityLogger)
@@ -203,7 +209,8 @@ class AppContainer(context: Context) {
                         context = appContext,
                         currentTrack = track,
                         queue = queue,
-                        isPlaying = playerController.playbackState.value.isPlaying
+                        isPlaying = playerController.playbackState.value.isPlaying,
+                        httpClient = networkProxyManager.getHttpClient()
                     )
                 }
         }
@@ -257,10 +264,17 @@ class AppContainer(context: Context) {
             Build.HARDWARE.equals("robolectric", ignoreCase = true)
     }
 
+    @Synchronized
     fun connectMediaSessionService() {
-        if (mediaControllerFuture != null) return
         if (isRobolectricEnvironment()) {
             return
+        }
+        val existing = mediaControllerFuture
+        if (existing != null) {
+            if (!existing.isDone) return
+            val stillConnected = runCatching { existing.get().isConnected }.getOrDefault(false)
+            if (stillConnected) return
+            mediaControllerFuture = null
         }
         runCatching {
             val sessionToken = SessionToken(
@@ -270,10 +284,16 @@ class AppContainer(context: Context) {
             val future = MediaController.Builder(appContext, sessionToken).buildAsync()
             mediaControllerFuture = future
             future.addListener(
-                { runCatching { future.get() } },
+                {
+                    val ok = runCatching { future.get().isConnected }.getOrDefault(false)
+                    if (!ok && mediaControllerFuture === future) {
+                        mediaControllerFuture = null
+                    }
+                },
                 ContextCompat.getMainExecutor(appContext)
             )
         }.onFailure { err ->
+            mediaControllerFuture = null
             activityLogger.log("MEDIA_SESSION", "WARN", "Không thể kết nối MediaLibraryService: ${err.message}")
         }
     }

@@ -87,6 +87,7 @@ class TelegramCore(
 
     @Synchronized
     fun initialize(accountSlot: Int = 0) {
+        rateLimiter?.setActiveAccountSlot(accountSlot)
         if (client != null && currentAccountSlot == accountSlot) return
         currentAccountSlot = accountSlot
 
@@ -139,7 +140,12 @@ class TelegramCore(
         }
     }
 
+    internal fun syncRateLimiterSlot(accountSlot: Int) {
+        rateLimiter?.setActiveAccountSlot(accountSlot)
+    }
+
     fun switchAccount(accountSlot: Int) {
+        rateLimiter?.setActiveAccountSlot(accountSlot)
         client?.send(TdApi.Close(), null)
         client = null
         _authState.value = null

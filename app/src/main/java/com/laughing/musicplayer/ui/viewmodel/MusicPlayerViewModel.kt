@@ -171,18 +171,22 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
 
     val allTracks: StateFlow<List<Track>> = trackDao.observeAllTracks()
         .map { list -> list.map { it.toDomain() } }
+        .flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val favorites: StateFlow<List<Track>> = trackDao.observeFavorites()
         .map { list -> list.map { it.toDomain() } }
+        .flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val recentTracks: StateFlow<List<Track>> = trackDao.observeRecentTracks()
         .map { list -> list.map { it.toDomain() } }
+        .flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val downloadedTracks: StateFlow<List<Track>> = trackDao.observeDownloadedOrOffline()
         .map { list -> list.map { it.toDomain() } }
+        .flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val playlists: StateFlow<List<PlaylistItem>> = container.playlistAndSmartMixManager.playlists
@@ -436,6 +440,12 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
     private val _isSavingTrackTags = MutableStateFlow(false)
     val isSavingTrackTags: StateFlow<Boolean> = _isSavingTrackTags.asStateFlow()
 
+    private val _isExportingLogs = MutableStateFlow(false)
+    val isExportingLogs: StateFlow<Boolean> = _isExportingLogs.asStateFlow()
+
+    private val _exportLogIntentEvents = Channel<Intent>(Channel.BUFFERED)
+    val exportLogIntentEvents: Flow<Intent> = _exportLogIntentEvents.receiveAsFlow()
+
     init {
         viewModelScope.launch {
             playbackState
@@ -462,15 +472,21 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
             }
         }
         viewModelScope.launch {
-            preferences.map { it.autoSyncTelegram }.distinctUntilChanged().collect { enabled ->
-                container.telegramMusicRepository.scheduleBackgroundSync(enabled)
-            }
+            container.settingsDataStore.preferencesFlow
+                .map { it.autoSyncTelegram }
+                .distinctUntilChanged()
+                .collect { enabled ->
+                    container.telegramMusicRepository.scheduleBackgroundSync(enabled)
+                }
         }
         viewModelScope.launch {
-            preferences.map { it.proxyConfig }.distinctUntilChanged().collect { proxy ->
-                container.telegramCore.applyProxy(proxy)
-                container.networkProxyManager.refreshHttpClient()
-            }
+            container.settingsDataStore.preferencesFlow
+                .map { it.proxyConfig }
+                .distinctUntilChanged()
+                .collect { proxy ->
+                    container.telegramCore.applyProxy(proxy)
+                    container.networkProxyManager.refreshHttpClient()
+                }
         }
         viewModelScope.launch {
             playbackState
@@ -913,6 +929,9 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 is AudioTagEditResult.NotOfflineTrack -> {
                     postToast(result.messageVi)
                 }
+                is AudioTagEditResult.RequiresPermission -> {
+                    postToast(result.messageVi)
+                }
                 is AudioTagEditResult.Error -> {
                     postToast(result.messageVi)
                 }
@@ -975,7 +994,7 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 MusicSource.YOUTUBE_MUSIC -> container.youTubeDownloadManager.deleteLocalCopy(track)
                 MusicSource.OFFLINE -> {
                     container.storageManager.deleteLocalFile(track.localPath)
-                    trackDao.deleteTrackById(track.id)
+                    trackDao.deleteTrackAndRefs(track.id)
                 }
             }
             postToast("Đã xóa bản lưu cục bộ (không ảnh hưởng Telegram)")
@@ -989,7 +1008,7 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
                     container.telegramMusicRepository.deleteLocalCopyOnly(duplicate)
                 } else {
                     container.storageManager.deleteLocalFile(duplicate.localPath)
-                    trackDao.deleteTrackById(duplicate.id)
+                    trackDao.deleteTrackAndRefs(duplicate.id)
                 }
             }
             postToast("Đã giữ bản chất lượng tốt nhất và dọn bản trùng lặp cục bộ")
@@ -1195,7 +1214,7 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
         val captured = container.youTubeCookieManager.captureCookiesFromWebView(cookieManager)
         if (captured) {
             container.networkProxyManager.rebuildClients()
-            postToast("Đã đăng nhập YouTube Music & lưu cookies.txt")
+            postToast("Đã đăng nhập YouTube Music (đã mã hóa phiên an toàn)")
         }
         return captured
     }
@@ -1207,8 +1226,6 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
             postToast("Đã đăng xuất YouTube Music")
         }
     }
-
-    fun getYouTubeCookiesPath(): String = container.youTubeCookieManager.getCookiesTxtFile().absolutePath
 
     fun searchYouTubeMusic() {
         submitUnifiedSearch()
@@ -1335,11 +1352,80 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     // Playlists & Smart Mix & M3U
+    fun observePlaylistTracks(playlistId: String): Flow<List<Track>> {
+        return container.playlistAndSmartMixManager.observeTracksInPlaylist(playlistId)
+    }
+
     fun createPlaylist(name: String) {
-        if (name.isBlank()) return
+        val trimmed = name.trim()
+        if (trimmed.isBlank()) return
         viewModelScope.launch(Dispatchers.IO) {
-            container.playlistAndSmartMixManager.createPlaylist(name)
-            postToast("Đã tạo playlist '$name'")
+            container.playlistAndSmartMixManager.createPlaylist(trimmed)
+            postToast("Đã tạo playlist '$trimmed'")
+        }
+    }
+
+    fun renamePlaylist(playlistId: String, name: String, description: String? = null) {
+        val trimmed = name.trim()
+        if (trimmed.isBlank()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            container.playlistAndSmartMixManager.renamePlaylist(playlistId, trimmed, description)
+            postToast("Đã đổi tên playlist thành '$trimmed'")
+        }
+    }
+
+    fun deletePlaylist(playlistId: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            container.playlistAndSmartMixManager.deletePlaylist(playlistId)
+            postToast("Đã xóa playlist")
+        }
+    }
+
+    fun addTrackToPlaylist(playlistId: String, track: Track) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val added = container.playlistAndSmartMixManager.addTrackToPlaylist(playlistId, track.id)
+            if (added) {
+                postToast("Đã thêm '${track.title}' vào playlist")
+            } else {
+                postToast("'${track.title}' đã có trong playlist")
+            }
+        }
+    }
+
+    fun createPlaylistAndAddTrack(name: String, track: Track) {
+        val trimmed = name.trim()
+        if (trimmed.isBlank()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val playlistId = container.playlistAndSmartMixManager.createPlaylist(trimmed)
+            container.playlistAndSmartMixManager.addTrackToPlaylist(playlistId, track.id)
+            postToast("Đã tạo '$trimmed' và thêm '${track.title}'")
+        }
+    }
+
+    fun addTracksToPlaylist(playlistId: String, tracks: List<Track>) {
+        if (tracks.isEmpty()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val addedCount = container.playlistAndSmartMixManager.addTracksToPlaylist(
+                playlistId,
+                tracks.map { it.id }
+            )
+            postToast(
+                if (addedCount > 0) "Đã thêm $addedCount bài hát vào playlist"
+                else "Các bài hát đã chọn đều đã có trong playlist"
+            )
+        }
+    }
+
+    fun removeTrackFromPlaylist(playlistId: String, track: Track) {
+        viewModelScope.launch(Dispatchers.IO) {
+            container.playlistAndSmartMixManager.removeTrackFromPlaylist(playlistId, track.id)
+            postToast("Đã xóa '${track.title}' khỏi playlist")
+        }
+    }
+
+    fun moveTrackInPlaylist(playlistId: String, trackId: String, delta: Int) {
+        viewModelScope.launch(Dispatchers.IO) {
+            container.playlistAndSmartMixManager.moveTrackInPlaylist(playlistId, trackId, delta)
         }
     }
 
@@ -1370,6 +1456,30 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
         val content = container.playlistAndSmartMixManager.exportToM3u("Music Player Library", tracks)
         val outDir = File(getApplication<Application>().filesDir, "exports").apply { mkdirs() }
         val file = File(outDir, "music_player_library.m3u")
+        file.writeText(content, Charsets.UTF_8)
+        val uri = FileProvider.getUriForFile(
+            getApplication(),
+            "${BuildConfig.APPLICATION_ID}.fileprovider",
+            file
+        )
+        return Intent(Intent.ACTION_SEND).apply {
+            type = "audio/x-mpegurl"
+            putExtra(Intent.EXTRA_STREAM, uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+    }
+
+    fun exportPlaylistToM3uIntent(playlist: PlaylistItem, tracks: List<Track>): Intent? {
+        if (tracks.isEmpty()) {
+            postToast("Playlist chưa có bài hát để xuất M3U")
+            return null
+        }
+        val content = container.playlistAndSmartMixManager.exportToM3u(playlist.name, tracks)
+        val outDir = File(getApplication<Application>().filesDir, "exports").apply { mkdirs() }
+        val safeName = playlist.name.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+            .trim('_')
+            .ifBlank { "playlist" }
+        val file = File(outDir, "$safeName.m3u")
         file.writeText(content, Charsets.UTF_8)
         val uri = FileProvider.getUriForFile(
             getApplication(),
@@ -1479,8 +1589,23 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
-    fun buildExportLogsIntent(): Intent {
-        val content = kotlinx.coroutines.runBlocking { container.activityLogger.exportFormattedLogs() }
+    fun exportLogs() {
+        if (_isExportingLogs.value) return
+        _isExportingLogs.value = true
+        viewModelScope.launch {
+            try {
+                val shareIntent = prepareExportLogsIntent()
+                _exportLogIntentEvents.send(shareIntent)
+            } catch (err: Throwable) {
+                postToast("Không thể xuất nhật ký: ${err.message ?: "Lỗi không xác định"}")
+            } finally {
+                _isExportingLogs.value = false
+            }
+        }
+    }
+
+    internal suspend fun prepareExportLogsIntent(): Intent = withContext(Dispatchers.IO) {
+        val content = container.activityLogger.exportFormattedLogs()
         val logDir = File(getApplication<Application>().cacheDir, "logs").apply { mkdirs() }
         val file = File(logDir, "music_player_logs.txt")
         file.writeText(content, Charsets.UTF_8)
@@ -1489,7 +1614,7 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
             "${BuildConfig.APPLICATION_ID}.fileprovider",
             file
         )
-        return Intent(Intent.ACTION_SEND).apply {
+        Intent(Intent.ACTION_SEND).apply {
             type = "text/plain"
             putExtra(Intent.EXTRA_STREAM, uri)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -1505,7 +1630,7 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     override fun onCleared() {
-        container.playerController.release()
+        // playerController is owned by Application (AppContainer) and shared with MusicLibraryService & widgets.
         super.onCleared()
     }
 }

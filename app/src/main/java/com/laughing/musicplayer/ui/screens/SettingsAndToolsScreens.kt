@@ -48,8 +48,8 @@ import androidx.compose.material.icons.filled.Lyrics
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
@@ -76,6 +76,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -87,6 +88,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -140,7 +142,18 @@ fun SettingsScreen(
     val isYouTubeLoggedIn by viewModel.isYouTubeLoggedIn.collectAsStateWithLifecycle()
     val proxyTestResult by viewModel.proxyTestResult.collectAsStateWithLifecycle()
     val offlineScanState by viewModel.offlineScanState.collectAsStateWithLifecycle()
+    val isExportingLogs by viewModel.isExportingLogs.collectAsStateWithLifecycle()
     val openScannerSheet = rememberLocalMusicScannerLauncher(viewModel)
+
+    LaunchedEffect(viewModel) {
+        viewModel.exportLogIntentEvents.collect { share ->
+            runCatching {
+                context.startActivity(Intent.createChooser(share, "Xuất nhật ký Music Player"))
+            }.onFailure {
+                viewModel.postStatusMessage("Không tìm thấy ứng dụng để chia sẻ tệp nhật ký")
+            }
+        }
+    }
 
     var showAppearanceSheet by remember { mutableStateOf(false) }
     var showCacheLimitDialog by remember { mutableStateOf(false) }
@@ -232,7 +245,9 @@ fun SettingsScreen(
                         shape = RoundedCornerShape(999.dp),
                         color = colors.accent.copy(alpha = 0.15f),
                         border = BorderStroke(0.75.dp, colors.accent.copy(alpha = 0.35f)),
-                        modifier = Modifier.testTag("setting_active_theme_badge")
+                        modifier = Modifier
+                            .semantics(mergeDescendants = true) {}
+                            .testTag("setting_active_theme_badge")
                     ) {
                         Text(
                             text = prefs.themeMode.labelVi,
@@ -263,7 +278,7 @@ fun SettingsScreen(
                         else -> "Đăng nhập Telegram cá nhân (TDLib)"
                     }
                     SettingsNavRow(
-                        icon = Icons.Filled.Send,
+                        icon = Icons.AutoMirrored.Filled.Send,
                         title = "Đăng nhập",
                         subtitle = tgSubtitle,
                         onClick = onOpenTelegramAuth,
@@ -641,11 +656,9 @@ fun SettingsScreen(
                     SettingsNavRow(
                         icon = Icons.Filled.Share,
                         title = "Xuất log",
-                        subtitle = "Chia sẻ tệp nhật ký lỗi (.txt)",
-                        onClick = {
-                            val share = viewModel.buildExportLogsIntent()
-                            context.startActivity(Intent.createChooser(share, "Xuất nhật ký Music Player"))
-                        },
+                        subtitle = if (isExportingLogs) "Đang tạo tệp nhật ký..." else "Chia sẻ tệp nhật ký lỗi (.txt)",
+                        enabled = !isExportingLogs,
+                        onClick = { viewModel.exportLogs() },
                         testTag = "setting_export_logs"
                     )
                     SettingsDivider()
@@ -1161,7 +1174,18 @@ fun ActivityLogsScreen(
     val context = LocalContext.current
     val colors = LocalMusicPlayerColors.current
     val logs by viewModel.activityLogs.collectAsStateWithLifecycle()
+    val isExportingLogs by viewModel.isExportingLogs.collectAsStateWithLifecycle()
     val formatter = remember { SimpleDateFormat("HH:mm:ss", Locale.getDefault()) }
+
+    LaunchedEffect(viewModel) {
+        viewModel.exportLogIntentEvents.collect { share ->
+            runCatching {
+                context.startActivity(Intent.createChooser(share, "Xuất log Music Player"))
+            }.onFailure {
+                viewModel.postStatusMessage("Không tìm thấy ứng dụng để chia sẻ tệp nhật ký")
+            }
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -1181,10 +1205,15 @@ fun ActivityLogsScreen(
             }
             Row {
                 TextButton(onClick = { viewModel.clearActivityLogs() }) { Text("Xóa", color = colors.textSecondary) }
-                TextButton(onClick = {
-                    val share = viewModel.buildExportLogsIntent()
-                    context.startActivity(Intent.createChooser(share, "Xuất log Music Player"))
-                }) { Text("Xuất log", color = colors.accent) }
+                TextButton(
+                    onClick = { viewModel.exportLogs() },
+                    enabled = !isExportingLogs
+                ) {
+                    Text(
+                        text = if (isExportingLogs) "Đang xuất..." else "Xuất log",
+                        color = if (isExportingLogs) colors.textSecondary else colors.accent
+                    )
+                }
             }
         }
 
@@ -1249,6 +1278,7 @@ private fun SettingsNavRow(
     title: String,
     subtitle: String,
     onClick: () -> Unit,
+    enabled: Boolean = true,
     testTag: String? = null
 ) {
     val colors = LocalMusicPlayerColors.current
@@ -1256,7 +1286,7 @@ private fun SettingsNavRow(
         modifier = Modifier
             .fillMaxWidth()
             .then(if (testTag != null) Modifier.testTag(testTag) else Modifier)
-            .clickable(onClick = onClick)
+            .clickable(enabled = enabled, onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {

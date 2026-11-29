@@ -22,6 +22,8 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
+import androidx.compose.material.icons.automirrored.filled.VolumeDown
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Bedtime
 import androidx.compose.material.icons.filled.Download
@@ -30,7 +32,6 @@ import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Timer
-import androidx.compose.material.icons.filled.VolumeDown
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -83,6 +84,7 @@ fun NowPlayingMoreSheet(
     onOpenTrackInfo: () -> Unit,
     onOpenSleepMode: () -> Unit,
     onOpenEditTags: () -> Unit,
+    onAddToPlaylist: (() -> Unit)? = null,
     remainingTimerMs: Long = playback.sleepTimerRemainingMs
 ) {
     val colors = LocalMusicPlayerColors.current
@@ -201,6 +203,17 @@ fun NowPlayingMoreSheet(
                         testTag = "more_menu_edit_tags",
                         onClick = onOpenEditTags
                     )
+                    if (onAddToPlaylist != null) {
+                        HorizontalDivider(color = colors.divider)
+                        MoreMenuRow(
+                            icon = Icons.AutoMirrored.Filled.PlaylistAdd,
+                            title = "Thêm vào Playlist",
+                            subtitle = "Lưu bài hát vào danh sách phát cá nhân",
+                            accentBadge = false,
+                            testTag = "more_menu_add_to_playlist",
+                            onClick = onAddToPlaylist
+                        )
+                    }
                 }
             }
 
@@ -742,7 +755,7 @@ fun SleepModeSheet(
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         Icon(
-                            imageVector = Icons.Filled.VolumeDown,
+                            imageVector = Icons.AutoMirrored.Filled.VolumeDown,
                             contentDescription = null,
                             tint = colors.accent
                         )

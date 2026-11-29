@@ -124,19 +124,25 @@ private data class BottomNavTab(
 )
 
 class MainActivity : ComponentActivity() {
+    private var widgetTrackTrigger by mutableStateOf<Pair<Long, String>?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        val initialTrackId = intent?.getStringExtra("widget_play_track_id")
+        intent?.getStringExtra("widget_play_track_id")?.takeIf { it.isNotBlank() }?.let { id ->
+            widgetTrackTrigger = System.nanoTime() to id
+        }
         setContent {
             val vm: MusicPlayerViewModel = viewModel()
             LaunchedEffect(Unit) {
                 withFrameNanos { }
                 vm.onFirstFrameRendered()
             }
-            LaunchedEffect(initialTrackId) {
-                if (!initialTrackId.isNullOrBlank()) {
-                    vm.playTrackByIdFromWidget(initialTrackId)
+            LaunchedEffect(widgetTrackTrigger) {
+                val trackId = widgetTrackTrigger?.second
+                if (!trackId.isNullOrBlank()) {
+                    vm.playTrackByIdFromWidget(trackId)
+                    widgetTrackTrigger = null
                 }
             }
             MusicPlayerRoot(viewModel = vm)
@@ -146,6 +152,9 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        intent.getStringExtra("widget_play_track_id")?.takeIf { it.isNotBlank() }?.let { id ->
+            widgetTrackTrigger = System.nanoTime() to id
+        }
     }
 }
 

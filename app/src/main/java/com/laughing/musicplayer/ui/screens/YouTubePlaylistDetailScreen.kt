@@ -31,6 +31,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -39,8 +42,10 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.laughing.musicplayer.core.model.Track
 import com.laughing.musicplayer.data.youtube.YouTubeCollectionResult
 import com.laughing.musicplayer.data.youtube.YouTubeSearchTab
+import com.laughing.musicplayer.ui.components.AddToPlaylistDialog
 import com.laughing.musicplayer.ui.components.AppleCard
 import com.laughing.musicplayer.ui.components.ArtworkImage
 import com.laughing.musicplayer.ui.components.TrackRowItem
@@ -56,6 +61,8 @@ fun YouTubePlaylistDetailScreen(
     val colors = LocalMusicPlayerColors.current
     val detailState by viewModel.playlistDetailState.collectAsStateWithLifecycle()
     val playback by viewModel.playbackState.collectAsStateWithLifecycle()
+    val playlists by viewModel.playlists.collectAsStateWithLifecycle()
+    var addToPlaylistTarget by remember { mutableStateOf<Track?>(null) }
 
     LaunchedEffect(collection.id) {
         if (detailState.collection?.id != collection.id) {
@@ -259,10 +266,22 @@ fun YouTubePlaylistDetailScreen(
                         onToggleFavorite = { viewModel.toggleFavorite(track) },
                         onDownload = { viewModel.downloadTrack(track) },
                         onAddToQueue = { viewModel.addToQueueNext(track) },
-                        onDeleteLocal = { viewModel.deleteLocalTrackOnly(track) }
+                        onDeleteLocal = { viewModel.deleteLocalTrackOnly(track) },
+                        onAddToPlaylist = { addToPlaylistTarget = track }
                     )
                 }
             }
         }
+    }
+
+    if (addToPlaylistTarget != null) {
+        val target = addToPlaylistTarget!!
+        AddToPlaylistDialog(
+            track = target,
+            playlists = playlists,
+            onDismiss = { addToPlaylistTarget = null },
+            onSelectPlaylist = { pl -> viewModel.addTrackToPlaylist(pl.id, target) },
+            onCreateAndAdd = { name -> viewModel.createPlaylistAndAddTrack(name, target) }
+        )
     }
 }

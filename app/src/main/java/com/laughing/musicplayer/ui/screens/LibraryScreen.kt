@@ -25,32 +25,41 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.TrendingUp
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Album
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Category
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FileUpload
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.RemoveCircleOutline
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
-import androidx.compose.material.icons.filled.TrendingUp
+import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -85,9 +94,11 @@ import com.laughing.musicplayer.core.model.ArtistGroup
 import com.laughing.musicplayer.core.model.GenreType
 import com.laughing.musicplayer.core.model.LibraryCategory
 import com.laughing.musicplayer.core.model.MusicSource
+import com.laughing.musicplayer.core.model.PlaylistItem
 import com.laughing.musicplayer.core.model.SmartPlaylistType
 import com.laughing.musicplayer.core.model.Track
 import com.laughing.musicplayer.core.util.VietnameseTextNormalizer
+import com.laughing.musicplayer.ui.components.AddToPlaylistDialog
 import com.laughing.musicplayer.ui.components.AppleAlertDialog
 import com.laughing.musicplayer.ui.components.AppleCard
 import com.laughing.musicplayer.ui.components.AppleMusicSegmentedSwitcher
@@ -97,6 +108,7 @@ import com.laughing.musicplayer.ui.components.TrackRowItem
 import com.laughing.musicplayer.ui.components.rememberLocalMusicScannerLauncher
 import com.laughing.musicplayer.ui.theme.LocalMusicPlayerColors
 import com.laughing.musicplayer.ui.viewmodel.MusicPlayerViewModel
+import kotlinx.coroutines.flow.flowOf
 
 private enum class LibraryTabOption(val labelVi: String) {
     ALL_SONGS(LibraryCategory.ALL_SONGS.labelVi),
@@ -159,8 +171,21 @@ fun LibraryScreen(
     var selectedGenre by remember { mutableStateOf<GenreType?>(null) }
     var selectedAlbumName by remember { mutableStateOf<String?>(null) }
     var selectedSmartPlaylist by remember { mutableStateOf<SmartPlaylistType?>(null) }
+    var selectedPlaylistId by rememberSaveable { mutableStateOf<String?>(null) }
     var editingGenreTrack by remember { mutableStateOf<Track?>(null) }
+    var addToPlaylistTarget by remember { mutableStateOf<Track?>(null) }
     var showCreatePlaylistDialog by remember { mutableStateOf(false) }
+    var playlistToRename by remember { mutableStateOf<PlaylistItem?>(null) }
+    var playlistToDelete by remember { mutableStateOf<PlaylistItem?>(null) }
+    var showAddTracksToPlaylistDialog by remember { mutableStateOf(false) }
+
+    val selectedPlaylist = remember(playlists, selectedPlaylistId) {
+        playlists.firstOrNull { it.id == selectedPlaylistId }
+    }
+    val selectedPlaylistTracks by remember(selectedPlaylistId) {
+        val pid = selectedPlaylistId
+        if (pid != null) viewModel.observePlaylistTracks(pid) else flowOf(emptyList())
+    }.collectAsStateWithLifecycle(initialValue = emptyList())
 
     // Collapsible Local Search with isolated TextFieldValue to preserve Vietnamese Telex/VNI IME cursor
     var isLocalSearchVisible by rememberSaveable { mutableStateOf(false) }
@@ -169,6 +194,21 @@ fun LibraryScreen(
     BackHandler(enabled = isLocalSearchVisible) {
         localSearchValue = TextFieldValue("")
         isLocalSearchVisible = false
+    }
+
+    val hasActiveDrillDown = !isLocalSearchVisible && (
+        selectedArtistGroup != null ||
+            selectedAlbumName != null ||
+            selectedGenre != null ||
+            selectedSmartPlaylist != null ||
+            selectedPlaylist != null
+        )
+    BackHandler(enabled = hasActiveDrillDown) {
+        selectedArtistGroup = null
+        selectedAlbumName = null
+        selectedGenre = null
+        selectedSmartPlaylist = null
+        selectedPlaylistId = null
     }
 
     val m3uImportLauncher = rememberLauncherForActivityResult(
@@ -195,6 +235,7 @@ fun LibraryScreen(
         selectedGenre = null
         selectedAlbumName = null
         selectedSmartPlaylist = null
+        selectedPlaylistId = null
         when (selectedSource) {
             MusicSource.TELEGRAM -> tgCategory = cat
             MusicSource.YOUTUBE_MUSIC -> ytCategory = cat
@@ -360,6 +401,8 @@ fun LibraryScreen(
                         selectedArtistGroup = null
                         selectedGenre = null
                         selectedAlbumName = null
+                        selectedSmartPlaylist = null
+                        selectedPlaylistId = null
                         viewModel.selectLibrarySource(it)
                     }
                 )
@@ -391,31 +434,64 @@ fun LibraryScreen(
             }
         }
 
-        // Drill-down header if viewing an Artist / Forum Topic / Album / Genre / Smart Playlist
-        if (!isFilteringLocally && (selectedArtistGroup != null || selectedAlbumName != null || selectedGenre != null || selectedSmartPlaylist != null)) {
+        // Drill-down header if viewing an Artist / Forum Topic / Album / Genre / Smart Playlist / User Playlist
+        if (!isFilteringLocally && (selectedArtistGroup != null || selectedAlbumName != null || selectedGenre != null || selectedSmartPlaylist != null || selectedPlaylist != null)) {
             val headerTitle = selectedArtistGroup?.name
                 ?: selectedAlbumName
                 ?: selectedGenre?.displayNameVi
-                ?: selectedSmartPlaylist?.titleVi.orEmpty()
+                ?: selectedSmartPlaylist?.titleVi
+                ?: selectedPlaylist?.name.orEmpty()
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 12.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                IconButton(onClick = {
-                    selectedArtistGroup = null
-                    selectedAlbumName = null
-                    selectedGenre = null
-                    selectedSmartPlaylist = null
-                }) {
+                IconButton(
+                    onClick = {
+                        selectedArtistGroup = null
+                        selectedAlbumName = null
+                        selectedGenre = null
+                        selectedSmartPlaylist = null
+                        selectedPlaylistId = null
+                    },
+                    modifier = Modifier.testTag("library_drilldown_back_btn")
+                ) {
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Quay lại", tint = colors.accent)
                 }
                 Text(
                     text = headerTitle,
                     style = MaterialTheme.typography.titleLarge,
-                    color = colors.textPrimary
+                    color = colors.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
                 )
+                val activePl = selectedPlaylist
+                if (activePl != null) {
+                    IconButton(
+                        onClick = { playlistToRename = activePl },
+                        modifier = Modifier.testTag("playlist_rename_btn")
+                    ) {
+                        Icon(Icons.Filled.Edit, contentDescription = "Đổi tên playlist", tint = colors.accent)
+                    }
+                    IconButton(
+                        onClick = {
+                            viewModel.exportPlaylistToM3uIntent(activePl, selectedPlaylistTracks)?.let { intent ->
+                                context.startActivity(Intent.createChooser(intent, "Xuất M3U"))
+                            }
+                        },
+                        modifier = Modifier.testTag("playlist_export_m3u_btn")
+                    ) {
+                        Icon(Icons.Filled.Share, contentDescription = "Xuất playlist M3U", tint = colors.textPrimary)
+                    }
+                    IconButton(
+                        onClick = { playlistToDelete = activePl },
+                        modifier = Modifier.testTag("playlist_delete_btn")
+                    ) {
+                        Icon(Icons.Filled.DeleteOutline, contentDescription = "Xóa playlist", tint = colors.textSecondary)
+                    }
+                }
             }
         }
 
@@ -498,6 +574,7 @@ fun LibraryScreen(
                             onAddToQueue = { viewModel.addToQueueNext(track) },
                             onDeleteLocal = { viewModel.deleteLocalTrackOnly(track) },
                             onEditGenre = { editingGenreTrack = track },
+                            onAddToPlaylist = { addToPlaylistTarget = track },
                             modifier = Modifier.animateItem()
                         )
                     }
@@ -512,7 +589,8 @@ fun LibraryScreen(
                         onDownload = { viewModel.downloadTrack(track) },
                         onAddToQueue = { viewModel.addToQueueNext(track) },
                         onDeleteLocal = { viewModel.deleteLocalTrackOnly(track) },
-                        onEditGenre = { editingGenreTrack = track }
+                        onEditGenre = { editingGenreTrack = track },
+                        onAddToPlaylist = { addToPlaylistTarget = track }
                     )
                 }
             } else if (selectedAlbumName != null) {
@@ -525,7 +603,8 @@ fun LibraryScreen(
                         onDownload = { viewModel.downloadTrack(track) },
                         onAddToQueue = { viewModel.addToQueueNext(track) },
                         onDeleteLocal = { viewModel.deleteLocalTrackOnly(track) },
-                        onEditGenre = { editingGenreTrack = track }
+                        onEditGenre = { editingGenreTrack = track },
+                        onAddToPlaylist = { addToPlaylistTarget = track }
                     )
                 }
             } else if (selectedGenre != null) {
@@ -538,7 +617,8 @@ fun LibraryScreen(
                         onDownload = { viewModel.downloadTrack(track) },
                         onAddToQueue = { viewModel.addToQueueNext(track) },
                         onDeleteLocal = { viewModel.deleteLocalTrackOnly(track) },
-                        onEditGenre = { editingGenreTrack = track }
+                        onEditGenre = { editingGenreTrack = track },
+                        onAddToPlaylist = { addToPlaylistTarget = track }
                     )
                 }
             } else if (selectedSmartPlaylist != null) {
@@ -571,8 +651,181 @@ fun LibraryScreen(
                             onDownload = { viewModel.downloadTrack(track) },
                             onAddToQueue = { viewModel.addToQueueNext(track) },
                             onDeleteLocal = { viewModel.deleteLocalTrackOnly(track) },
-                            onEditGenre = { editingGenreTrack = track }
+                            onEditGenre = { editingGenreTrack = track },
+                            onAddToPlaylist = { addToPlaylistTarget = track }
                         )
+                    }
+                }
+            } else if (selectedPlaylist != null) {
+                val activePl = selectedPlaylist
+                item(key = "pl_detail_actions_${activePl.id}") {
+                    AppleCard(
+                        cornerRadius = 20.dp,
+                        modifier = Modifier
+                            .padding(horizontal = 16.dp, vertical = 6.dp)
+                            .testTag("playlist_detail_header")
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            if (activePl.description.isNotBlank()) {
+                                Text(
+                                    text = activePl.description,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = colors.textSecondary
+                                )
+                            }
+                            Text(
+                                text = "${selectedPlaylistTracks.size} bài hát",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = colors.textSecondary
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Button(
+                                    onClick = {
+                                        if (selectedPlaylistTracks.isNotEmpty()) {
+                                            viewModel.playTrack(selectedPlaylistTracks.first(), selectedPlaylistTracks)
+                                        }
+                                    },
+                                    enabled = selectedPlaylistTracks.isNotEmpty(),
+                                    colors = ButtonDefaults.buttonColors(containerColor = colors.accent),
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("playlist_play_all_btn")
+                                ) {
+                                    Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("Phát tất cả")
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        if (selectedPlaylistTracks.isNotEmpty()) {
+                                            val shuffled = selectedPlaylistTracks.shuffled()
+                                            viewModel.playTrack(shuffled.first(), shuffled)
+                                        }
+                                    },
+                                    enabled = selectedPlaylistTracks.isNotEmpty(),
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("playlist_shuffle_btn")
+                                ) {
+                                    Icon(Icons.Filled.Shuffle, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("Trộn bài")
+                                }
+                                OutlinedButton(
+                                    onClick = { showAddTracksToPlaylistDialog = true },
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier.testTag("playlist_add_tracks_btn")
+                                ) {
+                                    Icon(Icons.Filled.Add, contentDescription = "Thêm bài hát", modifier = Modifier.size(18.dp))
+                                }
+                            }
+                        }
+                    }
+                }
+                if (selectedPlaylistTracks.isEmpty()) {
+                    item(key = "pl_detail_empty_${activePl.id}") {
+                        AppleCard(
+                            cornerRadius = 20.dp,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(20.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Text(
+                                    text = "Playlist '${activePl.name}' chưa có bài hát nào.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = colors.textSecondary
+                                )
+                                Button(
+                                    onClick = { showAddTracksToPlaylistDialog = true },
+                                    colors = ButtonDefaults.buttonColors(containerColor = colors.accent),
+                                    shape = RoundedCornerShape(14.dp)
+                                ) {
+                                    Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("Thêm bài hát")
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    itemsIndexed(
+                        selectedPlaylistTracks,
+                        key = { _, t -> "pl_${activePl.id}_${t.id}" }
+                    ) { index, track ->
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            TrackRowItem(
+                                track = track,
+                                isCurrent = playback.currentTrack?.id == track.id,
+                                onPlay = { viewModel.playTrack(track, selectedPlaylistTracks) },
+                                onToggleFavorite = { viewModel.toggleFavorite(track) },
+                                onDownload = { viewModel.downloadTrack(track) },
+                                onAddToQueue = { viewModel.addToQueueNext(track) },
+                                onDeleteLocal = { viewModel.deleteLocalTrackOnly(track) },
+                                onEditGenre = { editingGenreTrack = track },
+                                onAddToPlaylist = { addToPlaylistTarget = track }
+                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 76.dp, end = 12.dp, bottom = 4.dp),
+                                horizontalArrangement = Arrangement.End,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                IconButton(
+                                    onClick = { viewModel.moveTrackInPlaylist(activePl.id, track.id, -1) },
+                                    enabled = index > 0,
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .testTag("playlist_move_up_${track.id}")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.KeyboardArrowUp,
+                                        contentDescription = "Di chuyển lên",
+                                        tint = if (index > 0) colors.textPrimary else colors.textSecondary.copy(alpha = 0.35f)
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { viewModel.moveTrackInPlaylist(activePl.id, track.id, +1) },
+                                    enabled = index < selectedPlaylistTracks.lastIndex,
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .testTag("playlist_move_down_${track.id}")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.KeyboardArrowDown,
+                                        contentDescription = "Di chuyển xuống",
+                                        tint = if (index < selectedPlaylistTracks.lastIndex) colors.textPrimary else colors.textSecondary.copy(alpha = 0.35f)
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { viewModel.removeTrackFromPlaylist(activePl.id, track) },
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .testTag("playlist_remove_track_${track.id}")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.RemoveCircleOutline,
+                                        contentDescription = "Xóa khỏi playlist",
+                                        tint = colors.textSecondary
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             } else {
@@ -601,6 +854,7 @@ fun LibraryScreen(
                                     onAddToQueue = { viewModel.addToQueueNext(track) },
                                     onDeleteLocal = { viewModel.deleteLocalTrackOnly(track) },
                                     onEditGenre = { editingGenreTrack = track },
+                                    onAddToPlaylist = { addToPlaylistTarget = track },
                                     modifier = Modifier.animateItem()
                                 )
                             }
@@ -765,6 +1019,78 @@ fun LibraryScreen(
                                 }
                             }
                         }
+                        if (playlists.isNotEmpty()) {
+                            item {
+                                Text(
+                                    text = "Playlist của bạn",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = colors.textPrimary,
+                                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 4.dp)
+                                )
+                            }
+                        }
+                        items(playlists, key = { it.id }) { pl ->
+                            AppleCard(
+                                cornerRadius = 18.dp,
+                                onClick = { selectedPlaylistId = pl.id },
+                                modifier = Modifier
+                                    .padding(horizontal = 16.dp, vertical = 5.dp)
+                                    .testTag("playlist_card_${pl.id}")
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(14.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    ArtworkImage(pl.artworkUri, pl.name, Modifier.size(50.dp), 12.dp)
+                                    Spacer(modifier = Modifier.width(12.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = pl.name,
+                                            style = MaterialTheme.typography.titleMedium,
+                                            color = colors.textPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = buildString {
+                                                append("${pl.trackCount} bài")
+                                                if (pl.description.isNotBlank()) {
+                                                    append(" • ")
+                                                    append(pl.description)
+                                                }
+                                            },
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = colors.textSecondary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = { playlistToRename = pl },
+                                        modifier = Modifier.size(48.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Edit,
+                                            contentDescription = "Đổi tên ${pl.name}",
+                                            tint = colors.textSecondary
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = { playlistToDelete = pl },
+                                        modifier = Modifier.size(48.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.DeleteOutline,
+                                            contentDescription = "Xóa ${pl.name}",
+                                            tint = colors.textSecondary
+                                        )
+                                    }
+                                }
+                            }
+                        }
                         item {
                             Text(
                                 text = "Danh sách phát thông minh (Room DB)",
@@ -782,7 +1108,7 @@ fun LibraryScreen(
                             }
                             val smartIcon = when (smartType) {
                                 SmartPlaylistType.NOT_PLAYED_30_DAYS -> Icons.Filled.History
-                                SmartPlaylistType.MOST_PLAYED_THIS_MONTH -> Icons.Filled.TrendingUp
+                                SmartPlaylistType.MOST_PLAYED_THIS_MONTH -> Icons.AutoMirrored.Filled.TrendingUp
                                 SmartPlaylistType.HIGH_ENERGY_130_BPM -> Icons.Filled.Bolt
                             }
                             AppleCard(
@@ -834,35 +1160,6 @@ fun LibraryScreen(
                                 }
                             }
                         }
-                        if (playlists.isNotEmpty()) {
-                            item {
-                                Text(
-                                    text = "Playlist của bạn",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = colors.textPrimary,
-                                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 4.dp)
-                                )
-                            }
-                        }
-                        items(playlists, key = { it.id }) { pl ->
-                            AppleCard(
-                                cornerRadius = 18.dp,
-                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 5.dp)
-                            ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth().padding(14.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    ArtworkImage(pl.artworkUri, pl.name, Modifier.size(50.dp), 12.dp)
-                                    Spacer(modifier = Modifier.width(12.dp))
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(pl.name, style = MaterialTheme.typography.titleMedium, color = colors.textPrimary)
-                                        Text("${pl.trackCount} bài • ${pl.description}", style = MaterialTheme.typography.bodyMedium, color = colors.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    }
-                                }
-                            }
-                        }
                     }
 
                     LibraryTabOption.FAVORITES -> {
@@ -874,7 +1171,9 @@ fun LibraryScreen(
                                 onToggleFavorite = { viewModel.toggleFavorite(track) },
                                 onDownload = { viewModel.downloadTrack(track) },
                                 onAddToQueue = { viewModel.addToQueueNext(track) },
-                                onDeleteLocal = { viewModel.deleteLocalTrackOnly(track) }
+                                onDeleteLocal = { viewModel.deleteLocalTrackOnly(track) },
+                                onEditGenre = { editingGenreTrack = track },
+                                onAddToPlaylist = { addToPlaylistTarget = track }
                             )
                         }
                     }
@@ -888,7 +1187,9 @@ fun LibraryScreen(
                                 onToggleFavorite = { viewModel.toggleFavorite(track) },
                                 onDownload = { viewModel.downloadTrack(track) },
                                 onAddToQueue = { viewModel.addToQueueNext(track) },
-                                onDeleteLocal = { viewModel.deleteLocalTrackOnly(track) }
+                                onDeleteLocal = { viewModel.deleteLocalTrackOnly(track) },
+                                onEditGenre = { editingGenreTrack = track },
+                                onAddToPlaylist = { addToPlaylistTarget = track }
                             )
                         }
                     }
@@ -902,7 +1203,9 @@ fun LibraryScreen(
                                 onToggleFavorite = { viewModel.toggleFavorite(track) },
                                 onDownload = { viewModel.downloadTrack(track) },
                                 onAddToQueue = { viewModel.addToQueueNext(track) },
-                                onDeleteLocal = { viewModel.deleteLocalTrackOnly(track) }
+                                onDeleteLocal = { viewModel.deleteLocalTrackOnly(track) },
+                                onEditGenre = { editingGenreTrack = track },
+                                onAddToPlaylist = { addToPlaylistTarget = track }
                             )
                         }
                     }
@@ -1012,17 +1315,189 @@ fun LibraryScreen(
                     value = newName,
                     onValueChange = { newName = it },
                     label = { Text("Tên Playlist") },
-                    singleLine = true
+                    singleLine = true,
+                    modifier = Modifier.testTag("create_playlist_input")
                 )
             },
             confirmButton = {
-                TextButton(onClick = {
-                    viewModel.createPlaylist(newName)
-                    showCreatePlaylistDialog = false
-                }) { Text("Tạo") }
+                TextButton(
+                    enabled = newName.isNotBlank(),
+                    onClick = {
+                        viewModel.createPlaylist(newName)
+                        showCreatePlaylistDialog = false
+                    },
+                    modifier = Modifier.testTag("create_playlist_confirm")
+                ) { Text("Tạo") }
             },
             dismissButton = {
                 TextButton(onClick = { showCreatePlaylistDialog = false }) { Text("Hủy") }
+            }
+        )
+    }
+
+    if (playlistToRename != null) {
+        val target = playlistToRename!!
+        var editedName by remember(target.id) { mutableStateOf(target.name) }
+        var editedDesc by remember(target.id) { mutableStateOf(target.description) }
+        AppleAlertDialog(
+            onDismissRequest = { playlistToRename = null },
+            title = { Text("Đổi tên Playlist") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = editedName,
+                        onValueChange = { editedName = it },
+                        label = { Text("Tên Playlist") },
+                        singleLine = true,
+                        modifier = Modifier.testTag("rename_playlist_input")
+                    )
+                    OutlinedTextField(
+                        value = editedDesc,
+                        onValueChange = { editedDesc = it },
+                        label = { Text("Mô tả (tùy chọn)") },
+                        maxLines = 2
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = editedName.isNotBlank(),
+                    onClick = {
+                        viewModel.renamePlaylist(target.id, editedName, editedDesc)
+                        playlistToRename = null
+                    },
+                    modifier = Modifier.testTag("rename_playlist_confirm")
+                ) { Text("Lưu") }
+            },
+            dismissButton = {
+                TextButton(onClick = { playlistToRename = null }) { Text("Hủy") }
+            }
+        )
+    }
+
+    if (playlistToDelete != null) {
+        val target = playlistToDelete!!
+        AppleAlertDialog(
+            onDismissRequest = { playlistToDelete = null },
+            title = { Text("Xóa playlist '${target.name}'?") },
+            text = {
+                Text("Chỉ xóa danh sách phát này, các bài hát gốc trong Thư viện và Telegram vẫn được giữ nguyên.")
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        viewModel.deletePlaylist(target.id)
+                        if (selectedPlaylistId == target.id) {
+                            selectedPlaylistId = null
+                        }
+                        playlistToDelete = null
+                    },
+                    modifier = Modifier.testTag("delete_playlist_confirm_btn")
+                ) { Text("Xóa") }
+            },
+            dismissButton = {
+                TextButton(onClick = { playlistToDelete = null }) { Text("Hủy") }
+            }
+        )
+    }
+
+    if (addToPlaylistTarget != null) {
+        val target = addToPlaylistTarget!!
+        AddToPlaylistDialog(
+            track = target,
+            playlists = playlists,
+            onDismiss = { addToPlaylistTarget = null },
+            onSelectPlaylist = { pl -> viewModel.addTrackToPlaylist(pl.id, target) },
+            onCreateAndAdd = { name -> viewModel.createPlaylistAndAddTrack(name, target) }
+        )
+    }
+
+    if (showAddTracksToPlaylistDialog && selectedPlaylist != null) {
+        val targetPl = selectedPlaylist
+        val existingIds = remember(selectedPlaylistTracks) {
+            selectedPlaylistTracks.mapTo(HashSet()) { it.id }
+        }
+        var filterText by remember { mutableStateOf("") }
+        val candidates = remember(allTracks, existingIds, filterText) {
+            val q = filterText.trim()
+            allTracks.filter { candidate ->
+                candidate.id !in existingIds && (
+                    q.isEmpty() || VietnameseTextNormalizer.matches(
+                        "${candidate.title} ${candidate.artist} ${candidate.album}",
+                        q
+                    )
+                )
+            }
+        }
+        AppleAlertDialog(
+            onDismissRequest = { showAddTracksToPlaylistDialog = false },
+            title = { Text("Thêm bài hát vào '${targetPl.name}'") },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("playlist_pick_tracks_dialog"),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedTextField(
+                        value = filterText,
+                        onValueChange = { filterText = it },
+                        label = { Text("Lọc bài hát...") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    if (candidates.isEmpty()) {
+                        Text(
+                            text = "Không còn bài hát nào phù hợp để thêm.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.textSecondary,
+                            modifier = Modifier.padding(vertical = 8.dp)
+                        )
+                    } else {
+                        LazyColumn(modifier = Modifier.height(260.dp)) {
+                            items(candidates, key = { "pick_${it.id}" }) { track ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable {
+                                            viewModel.addTrackToPlaylist(targetPl.id, track)
+                                        }
+                                        .padding(horizontal = 6.dp, vertical = 8.dp)
+                                        .testTag("playlist_pick_track_${track.id}"),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    ArtworkImage(track.artworkUri, track.title, Modifier.size(40.dp), 8.dp)
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = track.title,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            color = colors.textPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = track.artist,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = colors.textSecondary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    Icon(
+                                        imageVector = Icons.Filled.Add,
+                                        contentDescription = "Thêm ${track.title}",
+                                        tint = colors.accent
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showAddTracksToPlaylistDialog = false }) { Text("Xong") }
             }
         )
     }

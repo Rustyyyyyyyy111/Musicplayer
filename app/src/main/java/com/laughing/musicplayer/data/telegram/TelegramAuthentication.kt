@@ -82,6 +82,7 @@ class TelegramAuthentication(
         scope.launch {
             val savedSlot = settingsDataStore.preferencesFlow.first().activeTelegramAccountId
             _activeAccountSlot.value = savedSlot
+            core.syncRateLimiterSlot(savedSlot)
             if (!core.hasValidApiCredentials()) {
                 _uiState.value = TelegramAuthUiState.Unconfigured(
                     reason = "Cần TELEGRAM_API_ID và TELEGRAM_API_HASH (từ my.telegram.org hoặc bảng Secrets của AI Studio) để nhận mã đăng nhập từ Telegram.",
@@ -269,6 +270,7 @@ class TelegramAuthentication(
     suspend fun switchAccount(slot: Int) {
         ensureStarted()
         _activeAccountSlot.value = slot
+        core.syncRateLimiterSlot(slot)
         settingsDataStore.setActiveTelegramAccount(slot)
         if (!core.hasValidApiCredentials()) {
             _uiState.value = TelegramAuthUiState.Unconfigured(
