@@ -22,7 +22,8 @@ class ActivityLogger(private val dao: ActivityLogDao) {
     private val insertCount = AtomicInteger(0)
 
     private val sensitivePatterns = listOf(
-        Regex("(?i)(api_hash|password|otp|code|token|secret|session)\\s*[:=]\\s*\\S+"),
+        Regex("(?i)(api_hash|password|otp|code|token|secret|session|cookie|set-cookie|authorization|proxy_pass)\\s*[:=]\\s*\\S+"),
+        Regex("(?i)Bearer\\s+\\S+"),
         Regex("\\+?\\d{9,15}")
     )
 
@@ -52,8 +53,16 @@ class ActivityLogger(private val dao: ActivityLogDao) {
     suspend fun exportFormattedLogs(): String {
         val fmt = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US)
         val logs = dao.getRecentLogsOnce().asReversed()
+        val errorCount = logs.count { it.level.equals("ERROR", ignoreCase = true) }
+        val warnCount = logs.count { it.level.equals("WARN", ignoreCase = true) }
+        val byCategory = logs.groupingBy { it.category }.eachCount()
+            .entries
+            .sortedByDescending { it.value }
+            .take(8)
+            .joinToString(", ") { "${it.key}:${it.value}" }
         return buildString {
             appendLine("=== Music Player Activity Logs (${logs.size} entries) ===")
+            appendLine("Summary: ERROR=$errorCount, WARN=$warnCount${if (byCategory.isNotEmpty()) ", Categories=[$byCategory]" else ""}")
             logs.forEach { entry ->
                 appendLine("[${fmt.format(Date(entry.timestampMs))}] [${entry.level}] [${entry.category}] ${entry.message}")
             }

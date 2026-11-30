@@ -689,7 +689,7 @@ class UpgradeRegressionRobolectricTest {
     @Test
     fun prepareExportLogsIntentExportsSanitizedLogsOnIoWithoutBlocking() = runBlocking {
         val app = ApplicationProvider.getApplicationContext<android.app.Application>() as MusicPlayerApplication
-        app.container.activityLogger.log("DIAG", "INFO", "Kiểm tra xuất log với token=secret12345")
+        app.container.activityLogger.log("DIAG", "ERROR", "Kiểm tra xuất log token=secret12345 cookie=SAPISID=xyz987 Bearer eyJhbGciOi")
 
         val vm = com.laughing.musicplayer.ui.viewmodel.MusicPlayerViewModel(app)
         val shareIntent = vm.prepareExportLogsIntent()
@@ -708,7 +708,10 @@ class UpgradeRegressionRobolectricTest {
         assertTrue(exportedFile.exists())
         val content = exportedFile.readText(Charsets.UTF_8)
         assertTrue(content.contains("DIAG"))
+        assertTrue(content.contains("Summary: ERROR="))
         assertFalse("Sensitive token must stay redacted in exported logs", content.contains("secret12345"))
+        assertFalse("Sensitive cookie must stay redacted in exported logs", content.contains("SAPISID"))
+        assertFalse("Sensitive Bearer token must stay redacted in exported logs", content.contains("eyJhbGciOi"))
         assertFalse(vm.isExportingLogs.value)
     }
 

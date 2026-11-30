@@ -442,7 +442,8 @@ fun FloatingMiniPlayer(
             ) {
                 Box(modifier = Modifier.size(46.dp).then(artworkModifier)) {
                     AnimatedContent(
-                        targetState = track.id,
+                        targetState = track,
+                        contentKey = { it.id },
                         transitionSpec = {
                             if (reducedMotion) {
                                 EnterTransition.None togetherWith ExitTransition.None
@@ -452,10 +453,10 @@ fun FloatingMiniPlayer(
                             }
                         },
                         label = "mini_art_change"
-                    ) { _ ->
+                    ) { animTrack ->
                         ArtworkImage(
-                            artworkUri = track.artworkUri,
-                            contentDescription = track.title,
+                            artworkUri = animTrack.artworkUri,
+                            contentDescription = animTrack.title,
                             modifier = Modifier.fillMaxSize(),
                             cornerRadius = 11.dp
                         )
@@ -463,7 +464,8 @@ fun FloatingMiniPlayer(
                 }
                 Spacer(modifier = Modifier.width(12.dp))
                 AnimatedContent(
-                    targetState = track.id,
+                    targetState = track,
+                    contentKey = { it.id },
                     transitionSpec = {
                         if (reducedMotion) {
                             EnterTransition.None togetherWith ExitTransition.None
@@ -474,17 +476,17 @@ fun FloatingMiniPlayer(
                     },
                     modifier = Modifier.weight(1f),
                     label = "mini_meta_change"
-                ) { _ ->
+                ) { animTrack ->
                     Column(modifier = Modifier.fillMaxWidth()) {
                         Text(
-                            text = track.title,
+                            text = animTrack.title,
                             style = MaterialTheme.typography.titleMedium,
                             color = colors.textPrimary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = "${track.artist} • ${track.format.extension.uppercase()}",
+                            text = "${animTrack.artist} • ${animTrack.format.extension.uppercase()}",
                             style = MaterialTheme.typography.bodyMedium,
                             color = colors.textSecondary,
                             maxLines = 1,

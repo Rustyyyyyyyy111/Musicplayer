@@ -820,7 +820,8 @@ class MusicLibraryService : MediaLibraryService() {
                             liveYouTubeCount++
                         }
 
-                        val resolution = withTimeoutOrNull(EXTERNAL_RESOLVE_TIMEOUT_MS) {
+                        val timeoutMs = if (needsLiveYouTube) EXTERNAL_RESOLVE_TIMEOUT_MS else 15_000L
+                        val resolution = withTimeoutOrNull(timeoutMs) {
                             playerController.resolvePlayableMediaForExternal(track)
                         }
                         val resolvedMedia = resolution?.getOrNull()

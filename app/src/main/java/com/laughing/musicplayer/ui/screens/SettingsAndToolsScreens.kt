@@ -1176,6 +1176,25 @@ fun ActivityLogsScreen(
     val logs by viewModel.activityLogs.collectAsStateWithLifecycle()
     val isExportingLogs by viewModel.isExportingLogs.collectAsStateWithLifecycle()
     val formatter = remember { SimpleDateFormat("HH:mm:ss", Locale.getDefault()) }
+    var selectedFilter by remember { mutableStateOf("ALL") }
+
+    val filteredLogs = remember(logs, selectedFilter) {
+        when (selectedFilter) {
+            "ERRORS" -> logs.filter { it.level.equals("ERROR", true) || it.level.equals("WARN", true) }
+            "TELEGRAM" -> logs.filter { it.category.contains("TG", true) || it.category.contains("TELEGRAM", true) }
+            "YOUTUBE" -> logs.filter { it.category.contains("YT", true) || it.category.contains("YOUTUBE", true) }
+            "PLAYBACK" -> logs.filter {
+                it.category.contains("PLAY", true) || it.category.contains("AUDIO", true) ||
+                    it.category.contains("AUTO", true) || it.category.contains("CAST", true)
+            }
+            "STORAGE" -> logs.filter {
+                it.category.contains("OFFLINE", true) || it.category.contains("STORAGE", true) ||
+                    it.category.contains("CACHE", true) || it.category.contains("DOWNLOAD", true) ||
+                    it.category.contains("TAG", true)
+            }
+            else -> logs
+        }
+    }
 
     LaunchedEffect(viewModel) {
         viewModel.exportLogIntentEvents.collect { share ->
@@ -1201,7 +1220,7 @@ fun ActivityLogsScreen(
                 IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) {
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Quay lại", tint = colors.accent)
                 }
-                Text("Nhật ký (${logs.size})", style = MaterialTheme.typography.headlineMedium, color = colors.textPrimary)
+                Text("Nhật ký (${filteredLogs.size})", style = MaterialTheme.typography.headlineMedium, color = colors.textPrimary)
             }
             Row {
                 TextButton(onClick = { viewModel.clearActivityLogs() }) { Text("Xóa", color = colors.textSecondary) }
@@ -1217,31 +1236,73 @@ fun ActivityLogsScreen(
             }
         }
 
+        val filterChips = remember {
+            listOf(
+                "ALL" to "Tất cả",
+                "ERRORS" to "Lỗi / Cảnh báo",
+                "TELEGRAM" to "Telegram",
+                "YOUTUBE" to "YouTube",
+                "PLAYBACK" to "Phát nhạc",
+                "STORAGE" to "Lưu trữ & Tải"
+            )
+        }
+        LazyRow(
+            modifier = Modifier.fillMaxWidth(),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            items(filterChips, key = { it.first }) { (key, label) ->
+                val selected = selectedFilter == key
+                FilterChip(
+                    selected = selected,
+                    onClick = { selectedFilter = key },
+                    label = { Text(label) },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = colors.accent.copy(alpha = 0.16f),
+                        selectedLabelColor = colors.accent
+                    )
+                )
+            }
+        }
+
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 140.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            items(logs, key = { "${it.id}_${it.timestampMs}" }) { log ->
-                AppleCard(cornerRadius = 14.dp) {
-                    Column(modifier = Modifier.fillMaxWidth().padding(12.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(
-                                text = "[${log.level}] ${log.category}",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = if (log.level == "ERROR") colors.accent else colors.textPrimary
-                            )
-                            Text(
-                                text = formatter.format(Date(log.timestampMs)),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = colors.textSecondary
-                            )
+            if (filteredLogs.isEmpty()) {
+                item {
+                    AppleCard(cornerRadius = 16.dp) {
+                        Text(
+                            text = "Không có sự kiện nào trong mục lọc này.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.textSecondary,
+                            modifier = Modifier.padding(16.dp)
+                        )
+                    }
+                }
+            } else {
+                items(filteredLogs, key = { "${it.id}_${it.timestampMs}" }) { log ->
+                    AppleCard(cornerRadius = 14.dp) {
+                        Column(modifier = Modifier.fillMaxWidth().padding(12.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = "[${log.level}] ${log.category}",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = if (log.level == "ERROR") colors.accent else colors.textPrimary
+                                )
+                                Text(
+                                    text = formatter.format(Date(log.timestampMs)),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.textSecondary
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(log.message, style = MaterialTheme.typography.bodyMedium, color = colors.textSecondary)
                         }
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(log.message, style = MaterialTheme.typography.bodyMedium, color = colors.textSecondary)
                     }
                 }
             }

@@ -33,6 +33,9 @@ abstract class MusicPlayerDatabase : RoomDatabase() {
         @Volatile
         private var INSTANCE: MusicPlayerDatabase? = null
 
+        @Volatile
+        private var INSTANCE_DB_PATH: String? = null
+
         val MIGRATION_1_2 = object : Migration(1, 2) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE tracks ADD COLUMN bpm INTEGER NOT NULL DEFAULT 0")
@@ -206,15 +209,30 @@ abstract class MusicPlayerDatabase : RoomDatabase() {
         }
 
         fun getInstance(context: Context): MusicPlayerDatabase {
-            return INSTANCE ?: synchronized(this) {
-                INSTANCE ?: Room.databaseBuilder(
-                    context.applicationContext,
-                    MusicPlayerDatabase::class.java,
-                    "music_player.db"
-                )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
-                    .build()
-                    .also { INSTANCE = it }
+            val appCtx = context.applicationContext
+            val dbPath = appCtx.getDatabasePath("music_player.db").absolutePath
+            val existing = INSTANCE
+            if (existing != null && INSTANCE_DB_PATH == dbPath) {
+                return existing
+            }
+            return synchronized(this) {
+                val current = INSTANCE
+                if (current != null && INSTANCE_DB_PATH == dbPath) {
+                    current
+                } else {
+                    runCatching { current?.close() }
+                    Room.databaseBuilder(
+                        appCtx,
+                        MusicPlayerDatabase::class.java,
+                        "music_player.db"
+                    )
+                        .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+                        .build()
+                        .also {
+                            INSTANCE = it
+                            INSTANCE_DB_PATH = dbPath
+                        }
+                }
             }
         }
     }

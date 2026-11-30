@@ -12,6 +12,8 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
@@ -362,6 +364,8 @@ fun MusicPlayerRoot(viewModel: MusicPlayerViewModel) {
                                     enterTransition = {
                                         if (reducedMotion) {
                                             EnterTransition.None
+                                        } else if (isTopLevelTab(initialState.destination) && isTopLevelTab(targetState.destination)) {
+                                            fadeIn(tween(durationMillis = AppleMotion.ICON_DURATION_MS, easing = AppleMotion.EaseOut))
                                         } else {
                                             fadeIn(AppleMotion.navSpec(false)) +
                                                 slideInHorizontally(AppleMotion.navSpec(false)) { it / 16 }
@@ -370,6 +374,8 @@ fun MusicPlayerRoot(viewModel: MusicPlayerViewModel) {
                                     exitTransition = {
                                         if (reducedMotion) {
                                             ExitTransition.None
+                                        } else if (isTopLevelTab(initialState.destination) && isTopLevelTab(targetState.destination)) {
+                                            fadeOut(tween(durationMillis = 150, easing = AppleMotion.StandardEase))
                                         } else {
                                             fadeOut(AppleMotion.navSpec(false)) +
                                                 slideOutHorizontally(AppleMotion.navSpec(false)) { -it / 20 }
@@ -378,6 +384,8 @@ fun MusicPlayerRoot(viewModel: MusicPlayerViewModel) {
                                     popEnterTransition = {
                                         if (reducedMotion) {
                                             EnterTransition.None
+                                        } else if (isTopLevelTab(initialState.destination) && isTopLevelTab(targetState.destination)) {
+                                            fadeIn(tween(durationMillis = AppleMotion.ICON_DURATION_MS, easing = AppleMotion.EaseOut))
                                         } else {
                                             fadeIn(AppleMotion.navSpec(false)) +
                                                 slideInHorizontally(AppleMotion.navSpec(false)) { -it / 16 }
@@ -386,6 +394,8 @@ fun MusicPlayerRoot(viewModel: MusicPlayerViewModel) {
                                     popExitTransition = {
                                         if (reducedMotion) {
                                             ExitTransition.None
+                                        } else if (isTopLevelTab(initialState.destination) && isTopLevelTab(targetState.destination)) {
+                                            fadeOut(tween(durationMillis = 150, easing = AppleMotion.StandardEase))
                                         } else {
                                             fadeOut(AppleMotion.navSpec(false)) +
                                                 slideOutHorizontally(AppleMotion.navSpec(false)) { it / 12 }
@@ -539,19 +549,21 @@ fun MusicPlayerRoot(viewModel: MusicPlayerViewModel) {
                     }
                 }
 
-                    // Full-screen Now Playing Overlay with shared artwork bounds transition
+                    // Full-screen Now Playing Overlay with lightweight vertical slide + subtle scale transition
                     AnimatedVisibility(
                         visible = showNowPlaying && playback.currentTrack != null,
                         enter = if (reducedMotion) {
                             EnterTransition.None
                         } else {
-                            slideInVertically(AppleMotion.mediaSpec(false)) { it / 6 } +
+                            slideInVertically(AppleMotion.mediaSpec(false)) { (it / 5).coerceAtMost(240) } +
+                                scaleIn(initialScale = 0.96f, animationSpec = AppleMotion.mediaSpec(false)) +
                                 fadeIn(AppleMotion.mediaSpec(false))
                         },
                         exit = if (reducedMotion) {
                             ExitTransition.None
                         } else {
-                            slideOutVertically(AppleMotion.mediaSpec(false)) { it / 6 } +
+                            slideOutVertically(AppleMotion.mediaSpec(false)) { (it / 5).coerceAtMost(240) } +
+                                scaleOut(targetScale = 0.96f, animationSpec = AppleMotion.mediaSpec(false)) +
                                 fadeOut(AppleMotion.mediaSpec(false))
                         }
                     ) {
@@ -621,4 +633,12 @@ private fun MiniPlayerProgressHost(
         artworkModifier = artworkModifier,
         modifier = modifier
     )
+}
+
+private fun isTopLevelTab(destination: androidx.navigation.NavDestination?): Boolean {
+    if (destination == null) return false
+    return destination.hasRoute<ListenNowRoute>() ||
+        destination.hasRoute<LibraryRoute>() ||
+        destination.hasRoute<SearchRoute>() ||
+        destination.hasRoute<SettingsRoute>()
 }

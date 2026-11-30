@@ -117,7 +117,7 @@ class MusicPlayerEngineTests {
         val inputFmt = AudioProcessor.AudioFormat(44100, 2, C.ENCODING_PCM_16BIT)
         val outFmt = eqProcessor.configure(inputFmt)
         assertEquals(inputFmt, outFmt)
-        eqProcessor.flush(AudioProcessor.StreamMetadata.EMPTY)
+        eqProcessor.flush(AudioProcessor.StreamMetadata.DEFAULT)
         assertTrue(eqProcessor.isActive)
 
         // Feed 128 stereo PCM16 frames near full scale to verify clipping protection stays bounded
@@ -170,17 +170,17 @@ class MusicPlayerEngineTests {
         val referenceA = BiquadEqAudioProcessor().apply {
             updateSettings(outgoingEq, loudnessGainDb = -2.5f)
             configure(AudioProcessor.AudioFormat(48000, 2, C.ENCODING_PCM_16BIT))
-            flush(AudioProcessor.StreamMetadata.EMPTY)
+            flush(AudioProcessor.StreamMetadata.DEFAULT)
         }
         val processorA = BiquadEqAudioProcessor().apply {
             updateSettings(outgoingEq, loudnessGainDb = -2.5f)
             configure(AudioProcessor.AudioFormat(48000, 2, C.ENCODING_PCM_16BIT))
-            flush(AudioProcessor.StreamMetadata.EMPTY)
+            flush(AudioProcessor.StreamMetadata.DEFAULT)
         }
         val processorB = BiquadEqAudioProcessor().apply {
             updateSettings(incomingEq, loudnessGainDb = +1.5f)
             configure(AudioProcessor.AudioFormat(44100, 2, C.ENCODING_PCM_16BIT))
-            flush(AudioProcessor.StreamMetadata.EMPTY)
+            flush(AudioProcessor.StreamMetadata.DEFAULT)
         }
 
         // Interleave chunks as happens during dual-player crossfade

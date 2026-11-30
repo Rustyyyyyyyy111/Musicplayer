@@ -25,7 +25,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [36])
+@Config(sdk = [36], qualifiers = "w411dp-h915dp")
 class PlaylistManagementUiRobolectricTest {
 
     @get:Rule
@@ -75,6 +75,11 @@ class PlaylistManagementUiRobolectricTest {
         val created = runBlocking {
             app.container.playlistAndSmartMixManager.playlists.first().first { it.name == "Focus Flow" }
         }
+        composeRule.waitUntil(timeoutMillis = 6_000L) {
+            composeRule.mainClock.advanceTimeBy(500L)
+            composeRule.onAllNodesWithText("Đã tạo playlist 'Focus Flow'").fetchSemanticsNodes().isEmpty()
+        }
+        composeRule.waitForIdle()
         composeRule.onNodeWithTag("library_content_list").performScrollToNode(hasTestTag("playlist_card_${created.id}"))
         composeRule.onNodeWithTag("playlist_card_${created.id}").performClick()
         composeRule.waitForIdle()
