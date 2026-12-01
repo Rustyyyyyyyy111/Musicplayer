@@ -3,6 +3,7 @@ package com.laughing.musicplayer.data.local
 import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
@@ -10,7 +11,7 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
-import androidx.datastore.preferences.preferencesDataStore
+import androidx.datastore.preferences.preferencesDataStoreFile
 import com.laughing.musicplayer.core.model.CrossfadeOption
 import com.laughing.musicplayer.core.model.EqPreset
 import com.laughing.musicplayer.core.model.EqState
@@ -19,10 +20,48 @@ import com.laughing.musicplayer.core.model.ProxyType
 import com.laughing.musicplayer.core.model.RepeatMode
 import com.laughing.musicplayer.core.model.ThemeMode
 import com.laughing.musicplayer.core.util.SecureCredentialStore
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
-private val Context.musicPrefsDataStore: DataStore<Preferences> by preferencesDataStore(name = "music_player_prefs")
+private object MusicPrefsDataStoreHolder {
+    @Volatile
+    private var cachedFilesDir: String? = null
+
+    @Volatile
+    private var cachedStore: DataStore<Preferences>? = null
+
+    @Volatile
+    private var cachedScope: CoroutineScope? = null
+
+    fun get(context: Context): DataStore<Preferences> {
+        val appCtx = context.applicationContext
+        val filesPath = appCtx.filesDir.absolutePath
+        cachedStore?.let { existing ->
+            if (cachedFilesDir == filesPath) return existing
+        }
+        return synchronized(this) {
+            val current = cachedStore
+            if (current != null && cachedFilesDir == filesPath) {
+                current
+            } else {
+                cachedScope?.cancel()
+                val newScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+                val store = PreferenceDataStoreFactory.create(
+                    scope = newScope,
+                    produceFile = { appCtx.preferencesDataStoreFile("music_player_prefs") }
+                )
+                cachedScope = newScope
+                cachedStore = store
+                cachedFilesDir = filesPath
+                store
+            }
+        }
+    }
+}
 
 data class UserPreferences(
     val themeMode: ThemeMode = ThemeMode.LIQUID_GLASS,
@@ -54,6 +93,9 @@ class SettingsDataStore(
     private val context: Context,
     private val credentialStore: SecureCredentialStore
 ) {
+    private val dataStore: DataStore<Preferences>
+        get() = MusicPrefsDataStoreHolder.get(context)
+
     private object Keys {
         val THEME_MODE = stringPreferencesKey("theme_mode")
         val CROSSFADE_SEC = intPreferencesKey("crossfade_sec")
@@ -100,7 +142,7 @@ class SettingsDataStore(
         onboardingPrefs.edit().putBoolean("permissions_onboarding_completed", completed).apply()
     }
 
-    val preferencesFlow: Flow<UserPreferences> = context.musicPrefsDataStore.data.map { prefs ->
+    val preferencesFlow: Flow<UserPreferences> = dataStore.data.map { prefs ->
         val preset = prefs[Keys.EQ_PRESET]?.let {
             runCatching { EqPreset.valueOf(it) }.getOrNull()
         } ?: EqPreset.FLAT
@@ -156,52 +198,52 @@ class SettingsDataStore(
     }
 
     suspend fun setThemeMode(mode: ThemeMode) {
-        context.musicPrefsDataStore.edit { it[Keys.THEME_MODE] = mode.name }
+        dataStore.edit { it[Keys.THEME_MODE] = mode.name }
     }
 
     suspend fun setCrossfade(option: CrossfadeOption) {
-        context.musicPrefsDataStore.edit { it[Keys.CROSSFADE_SEC] = option.seconds }
+        dataStore.edit { it[Keys.CROSSFADE_SEC] = option.seconds }
     }
 
     suspend fun setCrossfadeSeconds(seconds: Int) {
-        context.musicPrefsDataStore.edit { it[Keys.CROSSFADE_SEC] = seconds.coerceIn(0, 12) }
+        dataStore.edit { it[Keys.CROSSFADE_SEC] = seconds.coerceIn(0, 12) }
     }
 
     suspend fun setAutoPlayNext(enabled: Boolean) {
-        context.musicPrefsDataStore.edit { it[Keys.AUTO_PLAY_NEXT] = enabled }
+        dataStore.edit { it[Keys.AUTO_PLAY_NEXT] = enabled }
     }
 
     suspend fun setIncludeVoiceMessages(enabled: Boolean) {
-        context.musicPrefsDataStore.edit { it[Keys.INCLUDE_VOICE] = enabled }
+        dataStore.edit { it[Keys.INCLUDE_VOICE] = enabled }
     }
 
     suspend fun setAutoSyncTelegram(enabled: Boolean) {
-        context.musicPrefsDataStore.edit { it[Keys.AUTO_SYNC] = enabled }
+        dataStore.edit { it[Keys.AUTO_SYNC] = enabled }
     }
 
     suspend fun setPreloadNextTrack(enabled: Boolean) {
-        context.musicPrefsDataStore.edit { it[Keys.PRELOAD_NEXT] = enabled }
+        dataStore.edit { it[Keys.PRELOAD_NEXT] = enabled }
     }
 
     suspend fun setCacheLimitBytes(bytes: Long) {
-        context.musicPrefsDataStore.edit { it[Keys.CACHE_LIMIT_BYTES] = bytes }
+        dataStore.edit { it[Keys.CACHE_LIMIT_BYTES] = bytes }
     }
 
     suspend fun setSafTreeUri(uri: String?) {
-        context.musicPrefsDataStore.edit {
+        dataStore.edit {
             if (uri == null) it.remove(Keys.SAF_TREE_URI) else it[Keys.SAF_TREE_URI] = uri
         }
     }
 
     suspend fun setRepeatAndShuffle(repeatMode: RepeatMode, shuffle: Boolean) {
-        context.musicPrefsDataStore.edit {
+        dataStore.edit {
             it[Keys.REPEAT_MODE] = repeatMode.name
             it[Keys.SHUFFLE_ENABLED] = shuffle
         }
     }
 
     suspend fun saveEqState(eq: EqState) {
-        context.musicPrefsDataStore.edit {
+        dataStore.edit {
             it[Keys.EQ_ENABLED] = eq.enabled
             it[Keys.EQ_PRESET] = eq.preset.name
             it[Keys.EQ_BANDS] = eq.bandGainsDb.joinToString(",")
@@ -214,7 +256,7 @@ class SettingsDataStore(
 
     suspend fun saveProxyConfig(config: ProxyConfig) {
         credentialStore.putSecret("proxy_password", config.password)
-        context.musicPrefsDataStore.edit {
+        dataStore.edit {
             it[Keys.PROXY_TYPE] = config.type.name
             it[Keys.PROXY_HOST] = config.host
             it[Keys.PROXY_PORT] = config.port
@@ -223,45 +265,45 @@ class SettingsDataStore(
     }
 
     suspend fun savePlaybackCheckpoint(trackId: String?, positionMs: Long) {
-        context.musicPrefsDataStore.edit {
+        dataStore.edit {
             if (trackId != null) it[Keys.LAST_TRACK_ID] = trackId
             it[Keys.LAST_POSITION_MS] = positionMs
         }
     }
 
     suspend fun setActiveTelegramAccount(accountId: Int) {
-        context.musicPrefsDataStore.edit { it[Keys.ACTIVE_TG_ACCOUNT] = accountId }
+        dataStore.edit { it[Keys.ACTIVE_TG_ACCOUNT] = accountId }
     }
 
     suspend fun setShowLyricsOnLockScreen(enabled: Boolean) {
-        context.musicPrefsDataStore.edit { it[Keys.SHOW_LYRICS_LOCKSCREEN] = enabled }
+        dataStore.edit { it[Keys.SHOW_LYRICS_LOCKSCREEN] = enabled }
     }
 
     suspend fun setYouTubeLoggedIn(loggedIn: Boolean) {
-        context.musicPrefsDataStore.edit { it[Keys.YT_LOGGED_IN] = loggedIn }
+        dataStore.edit { it[Keys.YT_LOGGED_IN] = loggedIn }
     }
 
     suspend fun setTelegramFloodWaitUntil(untilEpochMs: Long) {
-        context.musicPrefsDataStore.edit { it[Keys.TG_FLOOD_WAIT_UNTIL_MS] = untilEpochMs }
+        dataStore.edit { it[Keys.TG_FLOOD_WAIT_UNTIL_MS] = untilEpochMs }
     }
 
     suspend fun setLastTelegramAutoSyncEpochMs(epochMs: Long) {
-        context.musicPrefsDataStore.edit { it[Keys.TG_LAST_AUTO_SYNC_MS] = epochMs }
+        dataStore.edit { it[Keys.TG_LAST_AUTO_SYNC_MS] = epochMs }
     }
 
     suspend fun setSleepFadeOutEnabled(enabled: Boolean) {
-        context.musicPrefsDataStore.edit { it[Keys.SLEEP_FADEOUT_ENABLED] = enabled }
+        dataStore.edit { it[Keys.SLEEP_FADEOUT_ENABLED] = enabled }
     }
 
     suspend fun addScannedFolderUri(uri: String) {
-        context.musicPrefsDataStore.edit { prefs ->
+        dataStore.edit { prefs ->
             val current = prefs[Keys.SCANNED_FOLDER_URIS] ?: emptySet()
             prefs[Keys.SCANNED_FOLDER_URIS] = current + uri
         }
     }
 
     suspend fun removeScannedFolderUri(uri: String) {
-        context.musicPrefsDataStore.edit { prefs ->
+        dataStore.edit { prefs ->
             val current = prefs[Keys.SCANNED_FOLDER_URIS] ?: emptySet()
             prefs[Keys.SCANNED_FOLDER_URIS] = current - uri
         }
@@ -269,7 +311,7 @@ class SettingsDataStore(
 
     suspend fun setPermissionsOnboardingCompleted(completed: Boolean) {
         markPermissionsOnboardingCompletedSync(completed)
-        context.musicPrefsDataStore.edit {
+        dataStore.edit {
             it[Keys.PERMISSIONS_ONBOARDING_COMPLETED] = completed
         }
     }

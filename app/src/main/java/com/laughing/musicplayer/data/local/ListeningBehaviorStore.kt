@@ -1,15 +1,19 @@
 package com.laughing.musicplayer.data.local
 
 import android.content.Context
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
-import androidx.datastore.preferences.preferencesDataStore
+import androidx.datastore.preferences.preferencesDataStoreFile
 import com.laughing.musicplayer.core.model.GenreType
 import com.laughing.musicplayer.core.model.Track
 import com.laughing.musicplayer.core.util.VietnameseTextNormalizer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -22,7 +26,41 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.util.Calendar
 
-private val Context.listeningBehaviorDataStore by preferencesDataStore(name = "listening_behavior_prefs")
+private object ListeningBehaviorDataStoreHolder {
+    @Volatile
+    private var cachedFilesDir: String? = null
+
+    @Volatile
+    private var cachedStore: DataStore<Preferences>? = null
+
+    @Volatile
+    private var cachedScope: CoroutineScope? = null
+
+    fun get(context: Context): DataStore<Preferences> {
+        val appCtx = context.applicationContext
+        val filesPath = appCtx.filesDir.absolutePath
+        cachedStore?.let { existing ->
+            if (cachedFilesDir == filesPath) return existing
+        }
+        return synchronized(this) {
+            val current = cachedStore
+            if (current != null && cachedFilesDir == filesPath) {
+                current
+            } else {
+                cachedScope?.cancel()
+                val newScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+                val store = PreferenceDataStoreFactory.create(
+                    scope = newScope,
+                    produceFile = { appCtx.preferencesDataStoreFile("listening_behavior_prefs") }
+                )
+                cachedScope = newScope
+                cachedStore = store
+                cachedFilesDir = filesPath
+                store
+            }
+        }
+    }
+}
 
 enum class TimeOfDayBucket(
     val labelVi: String,
@@ -102,6 +140,8 @@ data class ListeningBehaviorSnapshot(
 
 class ListeningBehaviorStore(context: Context) {
     private val appContext = context.applicationContext
+    private val dataStore: DataStore<Preferences>
+        get() = ListeningBehaviorDataStoreHolder.get(appContext)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val mutex = Mutex()
     private val json = Json {
@@ -121,11 +161,15 @@ class ListeningBehaviorStore(context: Context) {
         }
     }
 
+    fun close() {
+        scope.cancel()
+    }
+
     suspend fun getSnapshot(): ListeningBehaviorSnapshot {
         if (loaded) return _snapshot.value
         return mutex.withLock {
             if (loaded) return@withLock _snapshot.value
-            val prefs = appContext.listeningBehaviorDataStore.data.first()
+            val prefs = dataStore.data.first()
             val raw = prefs[KEY_SNAPSHOT_JSON]
             val decoded = if (!raw.isNullOrBlank()) {
                 runCatching { json.decodeFromString<ListeningBehaviorSnapshot>(raw) }
@@ -148,7 +192,7 @@ class ListeningBehaviorStore(context: Context) {
         if (!completed && !skippedEarly) return
         mutex.withLock {
             if (!loaded) {
-                val prefs = appContext.listeningBehaviorDataStore.data.first()
+                val prefs = dataStore.data.first()
                 val raw = prefs[KEY_SNAPSHOT_JSON]
                 if (!raw.isNullOrBlank()) {
                     _snapshot.value = runCatching {
@@ -228,7 +272,7 @@ class ListeningBehaviorStore(context: Context) {
             )
             _snapshot.value = nextSnapshot
             val encoded = json.encodeToString(nextSnapshot)
-            appContext.listeningBehaviorDataStore.edit { prefs ->
+            dataStore.edit { prefs ->
                 prefs[KEY_SNAPSHOT_JSON] = encoded
             }
         }

@@ -40,6 +40,7 @@ import com.google.common.util.concurrent.ListenableFuture
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -297,6 +298,12 @@ class AppContainer(context: Context) {
             activityLogger.log("MEDIA_SESSION", "WARN", "Không thể kết nối MediaLibraryService: ${err.message}")
         }
     }
+
+    internal fun releaseForProcessExit() {
+        appScope.cancel()
+        listeningBehaviorStore.close()
+        runCatching { playerController.release() }
+    }
 }
 
 class MusicPlayerApplication : Application(), androidx.work.Configuration.Provider {
@@ -309,5 +316,14 @@ class MusicPlayerApplication : Application(), androidx.work.Configuration.Provid
     override fun onCreate() {
         super.onCreate()
         container = AppContainer(this)
+        System.err.println("DBG_LIFE App.onCreate app=${this.hashCode()} db=${container.database.hashCode()} open=${container.database.isOpen}")
+    }
+
+    override fun onTerminate() {
+        System.err.println("DBG_LIFE App.onTerminate app=${this.hashCode()} init=${::container.isInitialized}")
+        if (::container.isInitialized) {
+            container.releaseForProcessExit()
+        }
+        super.onTerminate()
     }
 }

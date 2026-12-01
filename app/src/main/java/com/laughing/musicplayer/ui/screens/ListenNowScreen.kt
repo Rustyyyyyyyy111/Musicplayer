@@ -488,7 +488,6 @@ private fun AiSmartPlaylistHeroCard(
 
                     OutlinedButton(
                         onClick = onRefresh,
-                        enabled = !state.isGenerating,
                         shape = RoundedCornerShape(14.dp),
                         border = BorderStroke(
                             1.dp,

@@ -48,6 +48,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -1480,6 +1481,7 @@ class DualPlayerCrossfadeController(
         replayGainJob?.cancel()
         tickerJob?.cancel()
         sleepTimerJob?.cancel()
+        scope.cancel()
         mainHandler.removeCallbacksAndMessages(null)
         playerA.release()
         if (playerBDelegate.isInitialized()) {
