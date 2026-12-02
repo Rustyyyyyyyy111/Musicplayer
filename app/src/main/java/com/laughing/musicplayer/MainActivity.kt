@@ -60,6 +60,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavDestination.Companion.hasRoute
@@ -136,7 +137,11 @@ class MainActivity : ComponentActivity() {
             widgetTrackTrigger = System.nanoTime() to id
         }
         setContent {
-            val vm: MusicPlayerViewModel = viewModel()
+            val vm: MusicPlayerViewModel = viewModel(
+                factory = remember(application) {
+                    ViewModelProvider.AndroidViewModelFactory(application)
+                }
+            )
             LaunchedEffect(Unit) {
                 withFrameNanos { }
                 vm.onFirstFrameRendered()
