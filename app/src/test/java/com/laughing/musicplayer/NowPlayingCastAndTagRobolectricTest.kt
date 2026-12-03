@@ -224,7 +224,7 @@ class NowPlayingCastAndTagRobolectricTest {
         }
 
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("apple_bottom_sheet_drag_handle").assertDoesNotExist()
+        composeRule.onNodeWithTag("apple_bottom_sheet_drag_handle", useUnmergedTree = true).assertDoesNotExist()
         composeRule.onNodeWithText("Hẹn giờ").assertIsDisplayed()
         composeRule.onNodeWithText("Thông tin bài hát").assertIsDisplayed()
         composeRule.onNodeWithText("Chế độ ngủ").assertIsDisplayed()
@@ -265,12 +265,12 @@ class NowPlayingCastAndTagRobolectricTest {
         }
 
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("apple_bottom_sheet_drag_handle").assertIsDisplayed()
+        composeRule.onNodeWithTag("apple_bottom_sheet_drag_handle", useUnmergedTree = true).assertIsDisplayed()
         composeRule.onNodeWithText("Hàng đợi phát").assertIsDisplayed()
         composeRule.onNodeWithText("Hàng đợi phát (2 bài)").assertDoesNotExist()
         composeRule.onNodeWithTag("queue_item_row_0").assertIsDisplayed()
-        composeRule.onNodeWithTag("queue_item_title_0").assertIsDisplayed()
-        composeRule.onNodeWithTag("queue_item_artist_0").assertIsDisplayed()
+        composeRule.onNodeWithTag("queue_item_title_0", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("queue_item_artist_0", useUnmergedTree = true).assertIsDisplayed()
         composeRule.onNodeWithTag("queue_item_row_1").assertIsDisplayed()
     }
 }

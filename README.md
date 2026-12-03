@@ -398,7 +398,6 @@ Verified from source inspection and test execution:
 1. **Google Cast Availability**: Cast requires Google Play Services (`CastContext`). Devices without GMS fall back to local audio route inspection and Android's system output switcher.
 2. **ABI Restriction**: Only `arm64-v8a` native binaries are packaged in APKs (`ndk { abiFilters += "arm64-v8a" }`) for Telegram TDLib compatibility.
 3. **Scoped MediaStore Tag Editing Limits**: `AudioTagEditor` surfaces `RecoverableSecurityException` recovery intents on Android 10+ and caps temporary `content://` rewrites at 80 MB; complex non-standard M4A container layouts remain best-effort.
-4. **Pre-Existing Baseline Robolectric Test Failures**: Out of 74 tests across 12 test suites, 4 pre-existing baseline tests currently fail (`ExampleRobolectricTest::databaseMigration3To4And4To5RemovesPublicChannelsAndPreservesPersonalTelegramTracks`, `NowPlayingCastAndTagRobolectricTest::NowPlayingQueueSheet keeps drag handle and renders single line marquee title and artist`, and 2 tests in `OnboardingAndLiquidGlassModalRobolectricTest`); all 70 remaining tests pass.
 
 ---
 
@@ -426,7 +425,7 @@ Run all JVM & Robolectric tests locally (no `.env` file required):
 ```bash
 gradle :app:testDebugUnitTest
 ```
-> **Verified Build & Test Status (Clean Environment Without `.env`)**: `:app:compileDebugKotlin`, `:app:compileDebugJavaWithJavac`, and `:app:assembleDebug` succeed cleanly; `:app:testDebugUnitTest` executes 74 tests across 12 suites with 70 passing (9/12 suites 100% green, including `UpgradeRegressionRobolectricTest`, `PlaylistManagementUiRobolectricTest`, and `AiSmartPlaylistAndYouTubeRadioRobolectricTest`, plus the 4 pre-existing baseline failures listed in [Known Limitations](#15-known-limitations)).
+> **Verified Build & Test Status (Clean Environment Without `.env`)**: `:app:compileDebugKotlin`, `:app:compileDebugJavaWithJavac`, and `:app:assembleDebug` succeed cleanly; `:app:testDebugUnitTest` executes **74 tests across all 12 suites with 74 passing (0 failures, 0 skipped)**.
 
 ---
 
@@ -445,7 +444,7 @@ gradle :app:testDebugUnitTest
 ## 18. Roadmap / Future Improvements
 
 - **Architecture & Maintainability**: Split large coordinators (`MusicPlayerViewModel.kt` and `DualPlayerCrossfadeController.kt`) into smaller focused feature delegates.
-- **Test Baseline Cleanup**: Resolve the 4 pre-existing baseline Robolectric test failures (`databaseMigration3To4And4To5...`, `NowPlayingQueueSheet` drag handle assertion, and the 2 `OnboardingAndLiquidGlassModalRobolectricTest` failures) and enable `./gradlew :app:testDebugUnitTest` in CI once resolved.
+- **CI Test Gate**: Run `./gradlew :app:testDebugUnitTest` alongside `:app:assembleDebug` in `.github/workflows/main.yml` to guard against regressions.
 - **Optional Multi-ABI Flavor**: Consider an ABI split or TDLib-optional variant for `x86_64` / `armeabi-v7a` testing alongside `arm64-v8a`.
 
 ---

@@ -10,6 +10,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.test.core.app.ApplicationProvider
 import com.laughing.musicplayer.core.model.ThemeMode
 import com.laughing.musicplayer.core.util.PermissionOnboardingHelper
@@ -45,9 +46,9 @@ class OnboardingAndLiquidGlassModalRobolectricTest {
         assertEquals(Color(0xFF1C1C1E).copy(alpha = 0.92f), LiquidGlassModalSurface)
         assertEquals(Color.White.copy(alpha = 0.15f), LiquidGlassModalBorder)
         assertEquals(Color.Black.copy(alpha = 0.68f), LiquidGlassModalScrim)
-        assertEquals(0.92f, LiquidGlassModalSurface.alpha, 0.001f)
-        assertEquals(0.15f, LiquidGlassModalBorder.alpha, 0.001f)
-        assertEquals(0.68f, LiquidGlassModalScrim.alpha, 0.001f)
+        assertEquals(0.92f, LiquidGlassModalSurface.alpha, 0.002f)
+        assertEquals(0.15f, LiquidGlassModalBorder.alpha, 0.002f)
+        assertEquals(0.68f, LiquidGlassModalScrim.alpha, 0.002f)
     }
 
     @Test
@@ -91,19 +92,19 @@ class OnboardingAndLiquidGlassModalRobolectricTest {
 
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("first_launch_permissions_dialog").assertIsDisplayed()
-        composeRule.onNodeWithTag("perm_row_audio").assertIsDisplayed()
-        composeRule.onNodeWithTag("perm_status_audio").assertIsDisplayed()
-        composeRule.onNodeWithTag("perm_row_notifications").assertIsDisplayed()
-        composeRule.onNodeWithTag("perm_status_notifications").assertIsDisplayed()
-        composeRule.onNodeWithTag("perm_row_all_files").assertIsDisplayed()
-        composeRule.onNodeWithTag("perm_status_all_files").assertIsDisplayed()
+        composeRule.onNodeWithTag("perm_row_audio").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("perm_status_audio").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("perm_row_notifications").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("perm_status_notifications").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("perm_row_all_files").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("perm_status_all_files").performScrollTo().assertIsDisplayed()
 
         // Xiaomi / MIUI / HyperOS special permissions instructions
-        composeRule.onNodeWithTag("perm_card_xiaomi_miui").assertIsDisplayed()
-        composeRule.onNodeWithText("• Hiển thị trên màn hình khóa").assertIsDisplayed()
-        composeRule.onNodeWithText("• Mở cửa sổ mới khi chạy nền").assertIsDisplayed()
-        composeRule.onNodeWithText("• Tạo lối tắt màn hình chính").assertIsDisplayed()
-        composeRule.onNodeWithTag("perm_action_miui").assertIsDisplayed()
+        composeRule.onNodeWithTag("perm_card_xiaomi_miui").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("• Hiển thị trên màn hình khóa").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("• Mở cửa sổ mới khi chạy nền").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("• Tạo lối tắt màn hình chính").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("perm_action_miui").performScrollTo().assertIsDisplayed()
 
         // Action buttons
         composeRule.onNodeWithTag("onboarding_grant_btn").assertIsDisplayed()

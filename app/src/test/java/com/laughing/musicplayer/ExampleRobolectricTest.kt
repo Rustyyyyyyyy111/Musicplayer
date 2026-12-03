@@ -1241,8 +1241,59 @@ class ExampleRobolectricTest {
                         )
                         db.execSQL(
                             """
+                            CREATE TABLE telegram_sources (
+                                chatId INTEGER PRIMARY KEY NOT NULL,
+                                title TEXT NOT NULL,
+                                chatType TEXT NOT NULL,
+                                isForum INTEGER NOT NULL,
+                                isSelected INTEGER NOT NULL,
+                                audioCount INTEGER NOT NULL,
+                                topicCount INTEGER NOT NULL,
+                                lastSyncedMessageId INTEGER NOT NULL,
+                                lastSyncedEpochMs INTEGER NOT NULL
+                            )
+                            """.trimIndent()
+                        )
+                        db.execSQL(
+                            """
+                            CREATE TABLE forum_topics (
+                                chatId INTEGER NOT NULL,
+                                messageThreadId INTEGER NOT NULL,
+                                topicId INTEGER NOT NULL,
+                                name TEXT NOT NULL,
+                                iconUrl TEXT,
+                                trackCount INTEGER NOT NULL,
+                                PRIMARY KEY(chatId, messageThreadId)
+                            )
+                            """.trimIndent()
+                        )
+                        db.execSQL(
+                            """
+                            CREATE TABLE sync_checkpoints (
+                                chatId INTEGER PRIMARY KEY NOT NULL,
+                                oldestMessageId INTEGER NOT NULL,
+                                newestMessageId INTEGER NOT NULL,
+                                completedInitialScan INTEGER NOT NULL,
+                                updatedAtEpochMs INTEGER NOT NULL
+                            )
+                            """.trimIndent()
+                        )
+                        db.execSQL(
+                            """
+                            CREATE TABLE playlists (
+                                id TEXT PRIMARY KEY NOT NULL,
+                                name TEXT NOT NULL,
+                                description TEXT NOT NULL,
+                                isSmartMix INTEGER NOT NULL,
+                                artworkUri TEXT,
+                                createdAtEpochMs INTEGER NOT NULL
+                            )
+                            """.trimIndent()
+                        )
+                        db.execSQL(
+                            """
                             CREATE TABLE playlist_tracks (
-                                playlistId INTEGER NOT NULL,
+                                playlistId TEXT NOT NULL,
                                 trackId TEXT NOT NULL,
                                 position INTEGER NOT NULL,
                                 PRIMARY KEY(playlistId, trackId)
@@ -1260,9 +1311,32 @@ class ExampleRobolectricTest {
                                 status TEXT NOT NULL,
                                 bytesDownloaded INTEGER NOT NULL,
                                 totalBytes INTEGER NOT NULL,
-                                localPath TEXT,
+                                destinationPath TEXT NOT NULL,
                                 errorMessage TEXT,
                                 updatedAtEpochMs INTEGER NOT NULL
+                            )
+                            """.trimIndent()
+                        )
+                        db.execSQL(
+                            """
+                            CREATE TABLE cache_entries (
+                                `key` TEXT PRIMARY KEY NOT NULL,
+                                trackId TEXT NOT NULL,
+                                filePath TEXT NOT NULL,
+                                sizeBytes INTEGER NOT NULL,
+                                isPermanentOffline INTEGER NOT NULL,
+                                lastAccessedEpochMs INTEGER NOT NULL
+                            )
+                            """.trimIndent()
+                        )
+                        db.execSQL(
+                            """
+                            CREATE TABLE activity_logs (
+                                id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                                timestampMs INTEGER NOT NULL,
+                                category TEXT NOT NULL,
+                                level TEXT NOT NULL,
+                                message TEXT NOT NULL
                             )
                             """.trimIndent()
                         )
@@ -1290,8 +1364,12 @@ class ExampleRobolectricTest {
             // Seed v4 public channel artifacts prior to v5 cleanup migration
             sqliteDb.execSQL(
                 """
-                INSERT INTO public_channels VALUES (
-                    'lossless_vn', 'Lossless VN', NULL, NULL, NULL, 1, 'IDLE', 0, 0, 0, 1000, NULL, 'BACKEND_API'
+                INSERT INTO public_channels (
+                    channelKey, channelId, username, displayTitle, avatarUrl,
+                    discoveredCount, lastSyncedEpochMs, syncStatus, isPaused, lastCursor, lastError
+                ) VALUES (
+                    'lossless_vn', NULL, 'lossless_vn', 'Lossless VN', NULL,
+                    1, 1000, 'IDLE', 0, NULL, NULL
                 )
                 """.trimIndent()
             )
@@ -1315,13 +1393,13 @@ class ExampleRobolectricTest {
                 )
                 """.trimIndent()
             )
-            sqliteDb.execSQL("INSERT INTO playlist_tracks VALUES (1, 'tgpub_lossless_vn_401', 0)")
-            sqliteDb.execSQL("INSERT INTO playlist_tracks VALUES (1, 'tg_1_2', 1)")
+            sqliteDb.execSQL("INSERT INTO playlist_tracks VALUES ('1', 'tgpub_lossless_vn_401', 0)")
+            sqliteDb.execSQL("INSERT INTO playlist_tracks VALUES ('1', 'tg_1_2', 1)")
             sqliteDb.execSQL(
                 """
                 INSERT INTO download_tasks VALUES (
                     'dl_pub_1', 'tgpub_lossless_vn_401', 'Public Song', 'Artist', 'TELEGRAM',
-                    'QUEUED', 0, 20000000, NULL, NULL, 2000
+                    'QUEUED', 0, 20000000, '', NULL, 2000
                 )
                 """.trimIndent()
             )
@@ -1354,9 +1432,11 @@ class ExampleRobolectricTest {
                 assertTrue(c.moveToFirst())
                 assertEquals(0, c.getInt(0))
             }
+            sqliteDb.version = 5
             sqliteDb.close()
 
             val migratedDb = Room.databaseBuilder(context, MusicPlayerDatabase::class.java, dbName)
+                .addMigrations(MusicPlayerDatabase.MIGRATION_5_6)
                 .allowMainThreadQueries()
                 .build()
             val preserved = migratedDb.trackDao().getTrackById("tg_1_2")
