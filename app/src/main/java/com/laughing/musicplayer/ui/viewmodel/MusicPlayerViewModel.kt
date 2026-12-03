@@ -563,42 +563,32 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     private fun generateAiSmartPlaylistInternal(refreshSeed: Int, isManual: Boolean) {
-        System.err.println("DBG_AI_MIX start seed=$refreshSeed isManual=$isManual app=${getApplication<Application>().hashCode()} db=${db.hashCode()} open=${db.isOpen}")
         aiSmartMixJob?.cancel()
         aiSmartMixJob = viewModelScope.launch(Dispatchers.IO) {
-            try {
-                _aiSmartPlaylistState.value = _aiSmartPlaylistState.value.copy(isGenerating = true)
-                val library = trackDao.getAllTracksOnce().map { it.toDomain() }
-                System.err.println("DBG_AI_MIX library.size=${library.size}")
-                val snapshot = container.listeningBehaviorStore.getSnapshot()
-                System.err.println("DBG_AI_MIX got snapshot")
-                val allowOnline = !isRobolectricEnv()
-                val result = container.aiSmartMixEngine.generatePersonalMix(
-                    allTracks = library,
-                    snapshot = snapshot,
-                    refreshSeed = refreshSeed,
-                    allowOnlineDiscovery = allowOnline
-                )
-                System.err.println("DBG_AI_MIX result.size=${result.tracks.size}")
-                _aiSmartPlaylistState.value = AiSmartPlaylistUiState(
-                    isGenerating = false,
-                    hasGenerated = true,
-                    mixTitle = result.mixTitle,
-                    mixSubtitle = result.mixSubtitle,
-                    timeBucketLabel = result.timeBucket.labelVi,
-                    topTags = result.topTags,
-                    tracks = result.tracks,
-                    discoveryTrackIds = result.discoveryTrackIds,
-                    familiarCount = result.familiarCount,
-                    discoveryCount = result.discoveryCount
-                )
-                if (isManual && result.tracks.isNotEmpty()) {
-                    postToast("Đã tạo lại Mix Cá Nhân AI (${result.tracks.size} bài)")
-                }
-            } catch (t: Throwable) {
-                System.err.println("DBG_AI_MIX error: ${t.javaClass.name}: ${t.message}")
-                t.printStackTrace()
-                throw t
+            _aiSmartPlaylistState.value = _aiSmartPlaylistState.value.copy(isGenerating = true)
+            val library = trackDao.getAllTracksOnce().map { it.toDomain() }
+            val snapshot = container.listeningBehaviorStore.getSnapshot()
+            val allowOnline = !isRobolectricEnv()
+            val result = container.aiSmartMixEngine.generatePersonalMix(
+                allTracks = library,
+                snapshot = snapshot,
+                refreshSeed = refreshSeed,
+                allowOnlineDiscovery = allowOnline
+            )
+            _aiSmartPlaylistState.value = AiSmartPlaylistUiState(
+                isGenerating = false,
+                hasGenerated = true,
+                mixTitle = result.mixTitle,
+                mixSubtitle = result.mixSubtitle,
+                timeBucketLabel = result.timeBucket.labelVi,
+                topTags = result.topTags,
+                tracks = result.tracks,
+                discoveryTrackIds = result.discoveryTrackIds,
+                familiarCount = result.familiarCount,
+                discoveryCount = result.discoveryCount
+            )
+            if (isManual && result.tracks.isNotEmpty()) {
+                postToast("Đã tạo lại Mix Cá Nhân AI (${result.tracks.size} bài)")
             }
         }
     }

@@ -10,6 +10,9 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -20,6 +23,7 @@ class ActivityLogger(private val dao: ActivityLogDao) {
     private val logDispatcher = Dispatchers.IO.limitedParallelism(1)
     private val scope = CoroutineScope(SupervisorJob() + logDispatcher)
     private val insertCount = AtomicInteger(0)
+    private val logMutex = Mutex()
 
     private val sensitivePatterns = listOf(
         Regex("(?i)(api_hash|password|otp|code|token|secret|session|cookie|set-cookie|authorization|proxy_pass)\\s*[:=]\\s*\\S+"),
@@ -34,17 +38,19 @@ class ActivityLogger(private val dao: ActivityLogDao) {
     fun log(category: String, level: String = "INFO", message: String) {
         val sanitized = sanitize(message)
         scope.launch {
-            runCatching {
-                dao.insertLog(
-                    ActivityLogEntity(
-                        timestampMs = System.currentTimeMillis(),
-                        category = category,
-                        level = level,
-                        message = sanitized
+            logMutex.withLock {
+                runCatching {
+                    dao.insertLog(
+                        ActivityLogEntity(
+                            timestampMs = System.currentTimeMillis(),
+                            category = category,
+                            level = level,
+                            message = sanitized
+                        )
                     )
-                )
-                if (insertCount.incrementAndGet() % 20 == 0) {
-                    dao.trimToRingBufferLimit()
+                    if (insertCount.incrementAndGet() % 20 == 0) {
+                        dao.trimToRingBufferLimit()
+                    }
                 }
             }
         }
@@ -52,7 +58,9 @@ class ActivityLogger(private val dao: ActivityLogDao) {
 
     suspend fun exportFormattedLogs(): String {
         val fmt = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US)
-        val logs = dao.getRecentLogsOnce().asReversed()
+        val logs = withContext(logDispatcher) {
+            logMutex.withLock { dao.getRecentLogsOnce().asReversed() }
+        }
         val errorCount = logs.count { it.level.equals("ERROR", ignoreCase = true) }
         val warnCount = logs.count { it.level.equals("WARN", ignoreCase = true) }
         val byCategory = logs.groupingBy { it.category }.eachCount()
@@ -70,7 +78,9 @@ class ActivityLogger(private val dao: ActivityLogDao) {
     }
 
     suspend fun clear() {
-        dao.clearLogs()
+        withContext(logDispatcher) {
+            logMutex.withLock { dao.clearLogs() }
+        }
     }
 
     private fun sanitize(raw: String): String {

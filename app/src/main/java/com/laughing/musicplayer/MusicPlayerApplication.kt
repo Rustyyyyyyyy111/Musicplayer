@@ -316,11 +316,9 @@ class MusicPlayerApplication : Application(), androidx.work.Configuration.Provid
     override fun onCreate() {
         super.onCreate()
         container = AppContainer(this)
-        System.err.println("DBG_LIFE App.onCreate app=${this.hashCode()} db=${container.database.hashCode()} open=${container.database.isOpen}")
     }
 
     override fun onTerminate() {
-        System.err.println("DBG_LIFE App.onTerminate app=${this.hashCode()} init=${::container.isInitialized}")
         if (::container.isInitialized) {
             container.releaseForProcessExit()
         }

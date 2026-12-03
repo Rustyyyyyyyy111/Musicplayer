@@ -131,7 +131,6 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        System.err.println("DBG_LIFE Act.onCreate act=${this.hashCode()} app=${application.hashCode()} db=${(application as MusicPlayerApplication).container.database.hashCode()} open=${(application as MusicPlayerApplication).container.database.isOpen}")
         enableEdgeToEdge()
         intent?.getStringExtra("widget_play_track_id")?.takeIf { it.isNotBlank() }?.let { id ->
             widgetTrackTrigger = System.nanoTime() to id
@@ -588,15 +587,9 @@ fun MusicPlayerRoot(viewModel: MusicPlayerViewModel) {
                     SnackbarHost(
                         hostState = snackbarHostState,
                         modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .navigationBarsPadding()
-                            .padding(
-                                bottom = when {
-                                    showNowPlaying -> 16.dp
-                                    playback.currentTrack != null -> 148.dp
-                                    else -> 76.dp
-                                }
-                            )
+                            .align(Alignment.TopCenter)
+                            .statusBarsPadding()
+                            .padding(top = 8.dp)
                     )
                     if (!permissionsOnboardingCompleted) {
                         FirstLaunchPermissionsDialog(
