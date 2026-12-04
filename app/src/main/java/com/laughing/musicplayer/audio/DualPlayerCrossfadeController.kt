@@ -200,6 +200,8 @@ class DualPlayerCrossfadeController(
 
     var onActivePlayerChanged: ((ExoPlayer) -> Unit)? = null
     var onEnsureMediaSessionConnected: (() -> Unit)? = null
+    var isContinuousRadioActive: (() -> Boolean)? = null
+    var onAutoExpandQueue: (suspend (Track, Set<String>) -> List<Track>)? = null
 
     private var crossfadeSeconds = 2
     private var autoPlayNext = true
@@ -527,28 +529,71 @@ class DualPlayerCrossfadeController(
         val state = _playbackState.value
         if (state.queue.isEmpty()) return
         recordOutgoingTrackOutcome(forceCompleted = false)
-        val nextIdx = computeNextIndex(state, manualSkip = true)
+        val allowWrapToStart = !(state.repeatMode == RepeatMode.OFF && isContinuousRadioActive?.invoke() == true && autoPlayNext)
+        val nextIdx = computeNextIndex(state, manualSkip = allowWrapToStart)
         if (nextIdx != null) {
             _playbackState.value = state.copy(currentIndex = nextIdx)
             playTrackInternal(state.queue[nextIdx], resetStandby = true)
         } else if (autoPlayNext && state.currentTrack != null) {
-            autoQueueJob?.cancel()
-            autoQueueJob = scope.launch(Dispatchers.IO) {
-                val suggestions = playlistManager.suggestAutoQueue(
-                    state.currentTrack,
-                    state.queue.map { it.id }.toSet()
+            launchAutoExpandAndPlayNext(
+                currentTrack = state.currentTrack,
+                queueSnapshot = state.queue,
+                stopIfEmpty = false
+            )
+        }
+    }
+
+    private fun launchAutoExpandAndPlayNext(
+        currentTrack: Track,
+        queueSnapshot: List<Track>,
+        stopIfEmpty: Boolean
+    ) {
+        autoQueueJob?.cancel()
+        autoQueueJob = scope.launch(Dispatchers.IO) {
+            val excludeIds = queueSnapshot.map { it.id }.toSet()
+            val customSuggestions = runCatching {
+                onAutoExpandQueue?.invoke(currentTrack, excludeIds)
+            }.getOrNull().orEmpty()
+
+            val suggestions = if (customSuggestions.isNotEmpty()) {
+                customSuggestions
+            } else {
+                val (fallbackTracks, fallbackSource) = playlistManager.suggestLocalThenTelegramFallback(
+                    currentTrack = currentTrack,
+                    alreadyQueuedIds = excludeIds
                 )
+                if (fallbackTracks.isNotEmpty()) {
+                    logger.log(
+                        "UP_NEXT_FALLBACK",
+                        "INFO",
+                        "Hết hàng đợi — tự động phát tiếp từ thư viện ${fallbackSource?.labelVi ?: "nội bộ"} (${fallbackTracks.size} bài, nguồn dự phòng)"
+                    )
+                }
+                fallbackTracks
+            }
+
+            withContext(Dispatchers.Main) {
                 if (suggestions.isNotEmpty()) {
-                    withContext(Dispatchers.Main) {
-                        val latestState = _playbackState.value
-                        val updatedQueue = latestState.queue + suggestions
-                        val newIdx = latestState.queue.size
-                        _playbackState.value = latestState.copy(queue = updatedQueue, currentIndex = newIdx)
+                    val latestState = _playbackState.value
+                    val insertStartIndex = latestState.queue.size
+                    val appendedCount = appendTracksToQueue(suggestions)
+                    if (appendedCount > 0) {
+                        val updatedQueue = _playbackState.value.queue
+                        val newIdx = insertStartIndex.coerceAtMost(updatedQueue.lastIndex)
+                        _playbackState.value = _playbackState.value.copy(currentIndex = newIdx)
                         playTrackInternal(updatedQueue[newIdx], resetStandby = true)
+                        return@withContext
                     }
+                }
+                if (stopIfEmpty) {
+                    stopPlayback()
                 }
             }
         }
+    }
+
+    internal suspend fun awaitAutoQueueJobForTest() {
+        autoQueueJob?.join()
     }
 
     fun skipToPrevious() {
@@ -1233,7 +1278,7 @@ class DualPlayerCrossfadeController(
         })
     }
 
-    private fun handleTrackEnded() {
+    internal fun handleTrackEnded() {
         recordOutgoingTrackOutcome(forceCompleted = true)
         if (consumeTrackSleepTimerOnEnd()) return
         val state = _playbackState.value
@@ -1241,7 +1286,19 @@ class DualPlayerCrossfadeController(
             playTrackInternal(state.currentTrack, resetStandby = true)
             return
         }
-        skipToNext()
+        val nextIdx = computeNextIndex(state, manualSkip = false)
+        if (nextIdx != null) {
+            _playbackState.value = state.copy(currentIndex = nextIdx)
+            playTrackInternal(state.queue[nextIdx], resetStandby = true)
+        } else if (autoPlayNext && state.currentTrack != null) {
+            launchAutoExpandAndPlayNext(
+                currentTrack = state.currentTrack,
+                queueSnapshot = state.queue,
+                stopIfEmpty = true
+            )
+        } else {
+            stopPlayback()
+        }
     }
 
     private fun startPositionTicker() {

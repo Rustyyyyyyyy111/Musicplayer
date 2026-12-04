@@ -82,6 +82,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -148,6 +149,7 @@ fun SettingsScreen(
     val proxyTestResult by viewModel.proxyTestResult.collectAsStateWithLifecycle()
     val offlineScanState by viewModel.offlineScanState.collectAsStateWithLifecycle()
     val isExportingLogs by viewModel.isExportingLogs.collectAsStateWithLifecycle()
+    val isResettingPersonalization by viewModel.isResettingPersonalization.collectAsStateWithLifecycle()
     val openScannerSheet = rememberLocalMusicScannerLauncher(viewModel)
 
     LaunchedEffect(viewModel) {
@@ -164,6 +166,7 @@ fun SettingsScreen(
     var showCacheLimitDialog by remember { mutableStateOf(false) }
     var showProxyDialog by remember { mutableStateOf(false) }
     var showVersionDialog by remember { mutableStateOf(false) }
+    var showResetPersonalizationDialog by rememberSaveable { mutableStateOf(false) }
     var hasAllFilesAccess by remember { mutableStateOf(viewModel.hasAllFilesAccessPermission()) }
 
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -609,6 +612,19 @@ fun SettingsScreen(
                         onCheckedChange = { viewModel.setAutoPlayNext(it) },
                         testTag = "setting_auto_next"
                     )
+                    SettingsDivider()
+                    SettingsNavRow(
+                        icon = Icons.Filled.Refresh,
+                        title = "Đặt lại đề xuất & lịch sử nghe",
+                        subtitle = if (isResettingPersonalization) {
+                            "Đang đặt lại dữ liệu cá nhân hóa..."
+                        } else {
+                            "Xóa lịch sử nghe, lượt phát và dữ liệu cá nhân hóa đề xuất"
+                        },
+                        enabled = !isResettingPersonalization,
+                        onClick = { showResetPersonalizationDialog = true },
+                        testTag = "setting_reset_personalization"
+                    )
                 }
             }
             }
@@ -965,6 +981,52 @@ fun SettingsScreen(
             },
             confirmButton = {
                 TextButton(onClick = { showVersionDialog = false }) { Text("Đóng") }
+            }
+        )
+    }
+
+    if (showResetPersonalizationDialog) {
+        AppleAlertDialog(
+            onDismissRequest = {
+                if (!isResettingPersonalization) {
+                    showResetPersonalizationDialog = false
+                }
+            },
+            title = { Text("Đặt lại đề xuất & lịch sử nghe?") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Thao tác này sẽ xóa toàn bộ lịch sử nghe gần đây, lượt phát của bài hát, dữ liệu hành vi cá nhân hóa, Mix Cá Nhân AI đã tạo và bộ đệm đề xuất YouTube.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.textPrimary
+                    )
+                    Text(
+                        text = "Danh sách Yêu thích, các playlist do bạn tạo, tệp nhạc Offline, phiên Telegram/YouTube và cài đặt âm thanh vẫn được giữ nguyên.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.textSecondary
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !isResettingPersonalization,
+                    onClick = {
+                        viewModel.resetRecommendationsAndHistory()
+                        showResetPersonalizationDialog = false
+                    },
+                    modifier = Modifier.testTag("confirm_reset_personalization_btn")
+                ) {
+                    Text("Đặt lại", color = colors.accent, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !isResettingPersonalization,
+                    onClick = { showResetPersonalizationDialog = false },
+                    modifier = Modifier.testTag("cancel_reset_personalization_btn")
+                ) {
+                    Text("Hủy")
+                }
             }
         )
     }

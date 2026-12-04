@@ -18,6 +18,7 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -34,6 +35,8 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.PlayCircle
@@ -270,42 +273,50 @@ fun MusicPlayerRoot(viewModel: MusicPlayerViewModel) {
                                     )
                                 )
                             ) {
-                                primaryTabs.forEach { tab ->
-                                    val selected = when (tab.route) {
-                                        is ListenNowRoute -> currentDestination?.hasRoute<ListenNowRoute>() == true
-                                        is LibraryRoute -> currentDestination?.hasRoute<LibraryRoute>() == true
-                                        is SearchRoute -> currentDestination?.hasRoute<SearchRoute>() == true
-                                        is SettingsRoute -> currentDestination?.hasRoute<SettingsRoute>() == true
-                                        else -> false
+                                Column(
+                                    modifier = Modifier
+                                        .verticalScroll(rememberScrollState())
+                                        .padding(vertical = 4.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    primaryTabs.forEach { tab ->
+                                        val selected = when (tab.route) {
+                                            is ListenNowRoute -> currentDestination?.hasRoute<ListenNowRoute>() == true
+                                            is LibraryRoute -> currentDestination?.hasRoute<LibraryRoute>() == true
+                                            is SearchRoute -> currentDestination?.hasRoute<SearchRoute>() == true
+                                            is SettingsRoute -> currentDestination?.hasRoute<SettingsRoute>() == true
+                                            else -> false
+                                        }
+                                        val iconScale by animateFloatAsState(
+                                            targetValue = if (selected && !reducedMotion) 1.08f else 1.0f,
+                                            animationSpec = tween(
+                                                durationMillis = if (reducedMotion) 0 else AppleMotion.ICON_DURATION_MS,
+                                                easing = AppleMotion.EaseOut
+                                            ),
+                                            label = "rail_icon_scale"
+                                        )
+                                        NavigationRailItem(
+                                            selected = selected,
+                                            onClick = { navigateTopTab(tab.route) },
+                                            icon = {
+                                                Icon(
+                                                    tab.icon,
+                                                    contentDescription = tab.label,
+                                                    modifier = Modifier.scale(iconScale)
+                                                )
+                                            },
+                                            label = { Text(tab.label, maxLines = 1) },
+                                            colors = NavigationRailItemDefaults.colors(
+                                                selectedIconColor = Color.White,
+                                                selectedTextColor = selectedNavLabelColor,
+                                                unselectedIconColor = unselectedNavContentColor,
+                                                unselectedTextColor = unselectedNavContentColor,
+                                                indicatorColor = colors.accent
+                                            ),
+                                            modifier = Modifier.testTag(tab.testTag)
+                                        )
                                     }
-                                    val iconScale by animateFloatAsState(
-                                        targetValue = if (selected && !reducedMotion) 1.08f else 1.0f,
-                                        animationSpec = tween(
-                                            durationMillis = if (reducedMotion) 0 else AppleMotion.ICON_DURATION_MS,
-                                            easing = AppleMotion.EaseOut
-                                        ),
-                                        label = "rail_icon_scale"
-                                    )
-                                    NavigationRailItem(
-                                        selected = selected,
-                                        onClick = { navigateTopTab(tab.route) },
-                                        icon = {
-                                            Icon(
-                                                tab.icon,
-                                                contentDescription = tab.label,
-                                                modifier = Modifier.scale(iconScale)
-                                            )
-                                        },
-                                        label = { Text(tab.label, maxLines = 1) },
-                                        colors = NavigationRailItemDefaults.colors(
-                                            selectedIconColor = Color.White,
-                                            selectedTextColor = selectedNavLabelColor,
-                                            unselectedIconColor = unselectedNavContentColor,
-                                            unselectedTextColor = unselectedNavContentColor,
-                                            indicatorColor = colors.accent
-                                        ),
-                                        modifier = Modifier.testTag(tab.testTag)
-                                    )
                                 }
                             }
                         }

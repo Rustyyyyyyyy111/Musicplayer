@@ -708,7 +708,7 @@ fun LibraryScreen(
                         TrackRowItem(
                             track = track,
                             isCurrent = playback.currentTrack?.id == track.id,
-                            onPlay = { viewModel.playTrack(track, smartTracks) },
+                            onPlay = { viewModel.playTrack(track, smartTracks, isPlaylistContext = true) },
                             onToggleFavorite = { viewModel.toggleFavorite(track) },
                             onDownload = { viewModel.downloadTrack(track) },
                             onAddToQueue = { viewModel.addToQueueNext(track) },
@@ -752,7 +752,11 @@ fun LibraryScreen(
                                 Button(
                                     onClick = {
                                         if (selectedPlaylistTracks.isNotEmpty()) {
-                                            viewModel.playTrack(selectedPlaylistTracks.first(), selectedPlaylistTracks)
+                                            viewModel.playTrack(
+                                                selectedPlaylistTracks.first(),
+                                                selectedPlaylistTracks,
+                                                isPlaylistContext = true
+                                            )
                                         }
                                     },
                                     enabled = selectedPlaylistTracks.isNotEmpty(),
@@ -770,7 +774,11 @@ fun LibraryScreen(
                                     onClick = {
                                         if (selectedPlaylistTracks.isNotEmpty()) {
                                             val shuffled = selectedPlaylistTracks.shuffled()
-                                            viewModel.playTrack(shuffled.first(), shuffled)
+                                            viewModel.playTrack(
+                                                shuffled.first(),
+                                                shuffled,
+                                                isPlaylistContext = true
+                                            )
                                         }
                                     },
                                     enabled = selectedPlaylistTracks.isNotEmpty(),
@@ -833,7 +841,13 @@ fun LibraryScreen(
                             TrackRowItem(
                                 track = track,
                                 isCurrent = playback.currentTrack?.id == track.id,
-                                onPlay = { viewModel.playTrack(track, selectedPlaylistTracks) },
+                                onPlay = {
+                                    viewModel.playTrack(
+                                        track,
+                                        selectedPlaylistTracks,
+                                        isPlaylistContext = true
+                                    )
+                                },
                                 onToggleFavorite = { viewModel.toggleFavorite(track) },
                                 onDownload = { viewModel.downloadTrack(track) },
                                 onAddToQueue = { viewModel.addToQueueNext(track) },
@@ -1215,7 +1229,15 @@ fun LibraryScreen(
                                         )
                                     }
                                     if (smartTracks.isNotEmpty()) {
-                                        IconButton(onClick = { viewModel.playTrack(smartTracks.first(), smartTracks) }) {
+                                        IconButton(
+                                            onClick = {
+                                                viewModel.playTrack(
+                                                    smartTracks.first(),
+                                                    smartTracks,
+                                                    isPlaylistContext = true
+                                                )
+                                            }
+                                        ) {
                                             Icon(Icons.Filled.PlayArrow, contentDescription = "Phát tất cả", tint = colors.accent)
                                         }
                                     }

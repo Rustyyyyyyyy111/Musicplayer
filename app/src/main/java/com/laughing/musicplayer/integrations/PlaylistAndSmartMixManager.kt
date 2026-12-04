@@ -205,6 +205,53 @@ class PlaylistAndSmartMixManager(
         }.take(limit)
     }
 
+    /**
+     * Explicit library fallback for Up Next when YouTube recommendations are unavailable or exhausted:
+     * prioritizes Local Offline library tracks first, then falls back to Telegram library tracks.
+     */
+    suspend fun suggestLocalThenTelegramFallback(
+        currentTrack: Track,
+        alreadyQueuedIds: Set<String>,
+        alreadySeenSignatures: Set<String> = emptySet(),
+        limit: Int = 10
+    ): Pair<List<Track>, com.laughing.musicplayer.core.model.MusicSource?> {
+        val all = trackDao.getAllTracksOnce().map { it.toDomain() }
+        val seenSignatures = alreadySeenSignatures.toMutableSet().apply {
+            add("${currentTrack.title.trim().lowercase()}|${currentTrack.artist.trim().lowercase()}")
+        }
+        fun rankForSeed(candidates: List<Track>): List<Track> {
+            return candidates
+                .sortedByDescending { candidate ->
+                    var score = 0
+                    if (candidate.genre == currentTrack.genre) score += 100
+                    if (candidate.artist.equals(currentTrack.artist, ignoreCase = true)) score += 70
+                    if (candidate.isFavorite) score += 30
+                    score += minOf(candidate.playCount * 2, 20)
+                    score
+                }
+                .filter { candidate ->
+                    if (candidate.id in alreadyQueuedIds || candidate.id == currentTrack.id) return@filter false
+                    val sig = "${candidate.title.trim().lowercase()}|${candidate.artist.trim().lowercase()}"
+                    seenSignatures.add(sig)
+                }
+                .take(limit)
+        }
+
+        val offlineCandidates = all.filter { it.source == com.laughing.musicplayer.core.model.MusicSource.OFFLINE }
+        val offlineBatch = rankForSeed(offlineCandidates)
+        if (offlineBatch.isNotEmpty()) {
+            return offlineBatch to com.laughing.musicplayer.core.model.MusicSource.OFFLINE
+        }
+
+        val telegramCandidates = all.filter { it.source == com.laughing.musicplayer.core.model.MusicSource.TELEGRAM }
+        val telegramBatch = rankForSeed(telegramCandidates)
+        if (telegramBatch.isNotEmpty()) {
+            return telegramBatch to com.laughing.musicplayer.core.model.MusicSource.TELEGRAM
+        }
+
+        return emptyList<Track>() to null
+    }
+
     fun exportToM3u(playlistName: String, tracks: List<Track>): String {
         return buildString {
             appendLine("#EXTM3U")

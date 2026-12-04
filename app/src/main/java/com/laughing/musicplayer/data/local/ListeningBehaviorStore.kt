@@ -278,6 +278,16 @@ class ListeningBehaviorStore(context: Context) {
         }
     }
 
+    suspend fun resetAll() {
+        mutex.withLock {
+            _snapshot.value = ListeningBehaviorSnapshot()
+            loaded = true
+            dataStore.edit { prefs ->
+                prefs.remove(KEY_SNAPSHOT_JSON)
+            }
+        }
+    }
+
     companion object {
         private val KEY_SNAPSHOT_JSON = stringPreferencesKey("listening_behavior_snapshot_v1")
         private const val MAX_TRACK_SIGNALS = 300

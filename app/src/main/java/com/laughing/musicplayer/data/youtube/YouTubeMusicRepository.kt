@@ -579,7 +579,7 @@ class YouTubeMusicRepository(
                             .map { mapStreamItemToTrack(it, albumName = "YouTube Radio") }
                             .filter { it.youtubeVideoId != videoId && it.id != "yt_$videoId" }
                             .distinctBy { "${it.title.lowercase()}|${it.artist.lowercase()}" }
-                            .take(20)
+                            .take(30)
                     }.getOrDefault(emptyList())
                     if (relatedRaw.isNotEmpty() && videoId.isNotBlank()) {
                         putRelatedCache(videoId, relatedRaw)
@@ -680,6 +680,12 @@ class YouTubeMusicRepository(
         }
     }
 
+    fun clearRelatedCache() {
+        synchronized(relatedCacheLock) {
+            relatedCache.clear()
+        }
+    }
+
     private suspend fun enforceAntiBanSpacing() {
         val elapsed = System.currentTimeMillis() - lastDiscoveryRequestAtMs
         if (elapsed in 0 until MIN_ANTI_BAN_INTERVAL_MS) {
@@ -689,15 +695,16 @@ class YouTubeMusicRepository(
     }
 
     /**
-     * Fetches related / Up Next recommendations for a YouTube track using:
-     * 1) In-memory TTL cache (populated automatically during playback stream extraction)
-     * 2) StreamExtractor.relatedItems under an anti-ban spacing lock
-     * 3) Artist/keyword search fallback if relatedItems is empty or too small
+     * Fetches related / Up Next recommendations for a regular YouTube track using:
+     * 1) In-memory TTL cache when enough unseen recommendations remain
+     * 2) Regular YouTube StreamExtractor.relatedItems (related videos + related Mix playlists)
+     * 3) Diversified regular YouTube video queries when initial related items are exhausted or filtered
      */
     suspend fun fetchRelatedTracks(
         seedTrack: Track,
         excludeIds: Set<String> = emptySet(),
-        limit: Int = 15
+        limit: Int = 15,
+        variationSeed: Int = 0
     ): Result<List<Track>> = withContext(Dispatchers.IO) {
         val videoId = (seedTrack.youtubeVideoId ?: seedTrack.streamUri?.let(::extractVideoId)).orEmpty()
         val normalizedSeedSig = "${seedTrack.title.trim().lowercase()}|${seedTrack.artist.trim().lowercase()}"
@@ -713,80 +720,99 @@ class YouTubeMusicRepository(
         }
 
         val cached = getCachedRelatedTracks(videoId)
-        if (!cached.isNullOrEmpty()) {
-            val filtered = filterAndCap(cached)
-            if (filtered.isNotEmpty()) {
-                val persisted = mergeAndPersistTracks(filtered)
-                return@withContext Result.success(persisted)
-            }
+        val unseenFromCache = if (!cached.isNullOrEmpty()) filterAndCap(cached) else emptyList()
+        if (unseenFromCache.size >= minOf(limit, 8)) {
+            val persisted = mergeAndPersistTracks(unseenFromCache)
+            return@withContext Result.success(persisted)
         }
 
         relatedFetchMutex.withLock {
             // Re-check cache after waiting on mutex (covers concurrent stream resolution)
             val rechecked = getCachedRelatedTracks(videoId)
-            if (!rechecked.isNullOrEmpty()) {
-                val filtered = filterAndCap(rechecked)
-                if (filtered.isNotEmpty()) {
-                    val persisted = mergeAndPersistTracks(filtered)
-                    return@withContext Result.success(persisted)
-                }
+            val recheckedUnseen = if (!rechecked.isNullOrEmpty()) filterAndCap(rechecked) else emptyList()
+            if (recheckedUnseen.size >= minOf(limit, 8)) {
+                val persisted = mergeAndPersistTracks(recheckedUnseen)
+                return@withContext Result.success(persisted)
             }
 
             try {
-                withTimeout(STREAM_FETCH_TIMEOUT_MS) {
+                withTimeout(STREAM_FETCH_TIMEOUT_MS + 4_500L) {
                     proxyManager.refreshHttpClient()
                     ensureInitialized()
-                    enforceAntiBanSpacing()
 
-                    val extractedRelated = if (videoId.isNotBlank()) {
+                    val pool = mutableListOf<Track>()
+                    rechecked?.let { pool += it }
+
+                    var relatedPlaylistUrl: String? = null
+                    if (videoId.isNotBlank() && rechecked.isNullOrEmpty()) {
+                        enforceAntiBanSpacing()
                         runCatching {
                             val fullUrl = "https://www.youtube.com/watch?v=$videoId"
                             val extractor = ServiceList.YouTube.getStreamExtractor(fullUrl)
                             runInterruptible { extractor.fetchPage() }
-                            extractor.relatedItems?.items
-                                ?.filterIsInstance<StreamInfoItem>()
-                                .orEmpty()
+                            val rawItems = extractor.relatedItems?.items.orEmpty()
+                            rawItems.filterIsInstance<StreamInfoItem>()
                                 .filter { isPlayableSearchStreamItem(it) }
                                 .map { mapStreamItemToTrack(it, albumName = "YouTube Radio") }
-                        }.getOrDefault(emptyList())
-                    } else {
-                        emptyList()
-                    }
-
-                    val combined = if (extractedRelated.size >= 5) {
-                        extractedRelated
-                    } else {
-                        val fallbackQuery = buildRelatedSearchQuery(seedTrack)
-                        val fallbackTracks = if (fallbackQuery.isNotBlank()) {
-                            enforceAntiBanSpacing()
-                            runCatching {
-                                runInterruptible {
-                                    executeSearchInternal(
-                                        query = fallbackQuery,
-                                        tab = YouTubeSearchTab.VIDEOS
-                                    ).tracks
-                                }
-                            }.getOrDefault(emptyList())
-                        } else {
-                            emptyList()
+                                .let { pool += it }
+                            val mixPlaylist = rawItems.filterIsInstance<PlaylistInfoItem>()
+                                .firstOrNull { !it.url.isNullOrBlank() && it.url.contains("list=", ignoreCase = true) }
+                            relatedPlaylistUrl = mixPlaylist?.url
                         }
-                        extractedRelated + fallbackTracks
                     }
 
-                    if (videoId.isNotBlank() && combined.isNotEmpty()) {
-                        putRelatedCache(videoId, combined.distinctBy { it.id }.take(25))
+                    // If watch-page related videos alone don't yield enough unseen items, expand from a related YouTube Mix/playlist
+                    if (filterAndCap(pool).size < limit && !relatedPlaylistUrl.isNullOrBlank()) {
+                        enforceAntiBanSpacing()
+                        runCatching {
+                            val normalizedPlUrl = normalizePlaylistUrl(relatedPlaylistUrl!!)
+                            val plInfo = runInterruptible {
+                                PlaylistInfo.getInfo(ServiceList.YouTube, normalizedPlUrl)
+                            }
+                            plInfo.relatedItems
+                                .filterIsInstance<StreamInfoItem>()
+                                .filter { isPlayableSearchStreamItem(it) }
+                                .map { mapStreamItemToTrack(it, albumName = "YouTube Radio") }
+                                .let { pool += it }
+                        }
                     }
-                    val ready = filterAndCap(combined)
+
+                    // If unseen candidates remain sparse (e.g. long queue deduplication), query diversified regular YouTube video mixes
+                    val queries = buildRelatedSearchQueries(seedTrack, variationSeed)
+                    for (q in queries) {
+                        if (filterAndCap(pool).size >= limit) break
+                        if (q.isBlank()) continue
+                        enforceAntiBanSpacing()
+                        val searchHits = runCatching {
+                            runInterruptible {
+                                executeSearchInternal(
+                                    query = q,
+                                    tab = YouTubeSearchTab.VIDEOS
+                                ).tracks
+                            }
+                        }.getOrDefault(emptyList())
+                        pool += searchHits
+                    }
+
+                    if (videoId.isNotBlank() && pool.isNotEmpty()) {
+                        putRelatedCache(videoId, pool.distinctBy { it.id }.take(45))
+                    }
+                    val ready = filterAndCap(pool)
                     val persisted = mergeAndPersistTracks(ready)
                     logger.log(
                         "YOUTUBE_RADIO",
                         "INFO",
-                        "Up Next cho '${seedTrack.title}': tìm thấy ${persisted.size} bài gợi ý"
+                        "Up Next YouTube thường cho '${seedTrack.title}': tìm thấy ${persisted.size} bài gợi ý mới"
                     )
                     Result.success(persisted)
                 }
             } catch (err: Exception) {
                 if (err is kotlinx.coroutines.CancellationException) throw err
+                val fallbackCached = filterAndCap(cached.orEmpty())
+                if (fallbackCached.isNotEmpty()) {
+                    val persisted = mergeAndPersistTracks(fallbackCached)
+                    return@withContext Result.success(persisted)
+                }
                 logger.log("YOUTUBE_RADIO", "WARN", "Không thể tải Up Next cho '${seedTrack.title}': ${err.message}")
                 Result.failure(err)
             }
@@ -870,6 +896,30 @@ class YouTubeMusicRepository(
                 cleanTitleWords.isNotBlank() -> "$cleanTitleWords music mix"
                 else -> "Nhạc hay tuyển chọn"
             }
+        }
+
+        internal fun buildRelatedSearchQueries(track: Track, variationSeed: Int = 0): List<String> {
+            val cleanArtist = track.artist
+                .replace(Regex("(?i)\\s*-\\s*topic$"), "")
+                .replace(Regex("(?i)official|vevo|channel"), "")
+                .trim()
+                .takeIf { it.isNotBlank() && !it.equals("YouTube Music", ignoreCase = true) }
+            val primary = buildRelatedSearchQuery(track)
+            val genreLabel = track.genre.displayNameVi
+            val candidates = buildList {
+                add(primary)
+                if (!cleanArtist.isNullOrBlank()) {
+                    add("$cleanArtist nhạc hay tuyển chọn")
+                    add("nhạc giống $cleanArtist")
+                }
+                if (genreLabel.isNotBlank()) {
+                    add("$genreLabel hay nhất mix")
+                }
+                add("Nhạc Việt acoustic remix ballad tuyển chọn")
+            }.distinct()
+            if (candidates.size <= 1 || variationSeed <= 0) return candidates.take(2)
+            val offset = variationSeed % candidates.size
+            return (candidates.drop(offset) + candidates.take(offset)).take(2)
         }
 
         internal fun isOpusStreamCandidate(

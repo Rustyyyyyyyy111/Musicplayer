@@ -27,23 +27,33 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bedtime
 import androidx.compose.material.icons.filled.Cast
@@ -90,6 +100,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -171,9 +182,9 @@ fun NowPlayingSheet(
         allTracks.firstOrNull { it.id == rawTrack.id } ?: rawTrack
     }
 
-    var showLyricsView by remember { mutableStateOf(false) }
-    var showQueueSheet by remember { mutableStateOf(false) }
-    var showMoreSheet by remember { mutableStateOf(false) }
+    var showLyricsView by rememberSaveable { mutableStateOf(false) }
+    var showQueueSheet by rememberSaveable { mutableStateOf(false) }
+    var showMoreSheet by rememberSaveable { mutableStateOf(false) }
     var showSleepTimerSheet by remember { mutableStateOf(false) }
     var showTrackInfoSheet by remember { mutableStateOf(false) }
     var showSleepModeSheet by remember { mutableStateOf(false) }
@@ -273,83 +284,175 @@ fun NowPlayingSheet(
                 )
         )
 
-        Column(
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
                 .statusBarsPadding()
                 .navigationBarsPadding()
-                .padding(horizontal = 24.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.SpaceBetween
+                .padding(horizontal = 24.dp, vertical = 10.dp)
         ) {
-            // Top bar
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                IconButton(onClick = onDismiss, modifier = Modifier.size(48.dp)) {
-                    Icon(Icons.Filled.KeyboardArrowDown, contentDescription = "Thu gọn", tint = Color.White)
-                }
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(
-                        text = track.source.labelVi.uppercase(),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Color.White.copy(alpha = 0.80f)
-                    )
-                    val spec = buildString {
-                        append(track.format.extension.uppercase())
-                        if (track.bitrateKbps > 0) append(" • ${track.bitrateKbps} kbps")
-                        if (track.bitDepth != null) append(" • ${track.bitDepth}-bit")
-                    }
-                    Text(text = spec, style = MaterialTheme.typography.labelMedium, color = Color.White.copy(alpha = 0.60f))
-                }
-                val timerOrSleepActive = playback.sleepTimerMode != SleepTimerMode.OFF || sleepCalmLockEnabled
-                IconButton(
-                    onClick = { showMoreSheet = true },
-                    modifier = Modifier
-                        .size(48.dp)
-                        .testTag("now_playing_more_btn")
+            val isLandscapeSplit = maxWidth > maxHeight && (maxWidth >= 560.dp || maxHeight < 500.dp)
+            val isCompactLandscape = isLandscapeSplit && maxHeight < 420.dp
+
+            val topHeader: @Composable () -> Unit = {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(
-                        imageVector = Icons.Filled.MoreHoriz,
-                        contentDescription = "Tùy chọn khác",
-                        tint = if (timerOrSleepActive) colors.accent else Color.White
+                    IconButton(onClick = onDismiss, modifier = Modifier.size(48.dp)) {
+                        Icon(Icons.Filled.KeyboardArrowDown, contentDescription = "Thu gọn", tint = Color.White)
+                    }
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(
+                            text = track.source.labelVi.uppercase(),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White.copy(alpha = 0.80f)
+                        )
+                        val spec = buildString {
+                            append(track.format.extension.uppercase())
+                            if (track.bitrateKbps > 0) append(" • ${track.bitrateKbps} kbps")
+                            if (track.bitDepth != null) append(" • ${track.bitDepth}-bit")
+                        }
+                        Text(text = spec, style = MaterialTheme.typography.labelMedium, color = Color.White.copy(alpha = 0.60f))
+                    }
+                    val timerOrSleepActive = playback.sleepTimerMode != SleepTimerMode.OFF || sleepCalmLockEnabled
+                    IconButton(
+                        onClick = { showMoreSheet = true },
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("now_playing_more_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.MoreHoriz,
+                            contentDescription = "Tùy chọn khác",
+                            tint = if (timerOrSleepActive) colors.accent else Color.White
+                        )
+                    }
+                }
+                if (playback.sleepTimerMode != SleepTimerMode.OFF || castState.connectedDeviceName != null) {
+                    NowPlayingStatusBadge(
+                        playback = playback,
+                        progressFlow = viewModel.playbackProgress,
+                        castDeviceName = castState.connectedDeviceName,
+                        accentColor = colors.accent,
+                        onClick = {
+                            if (playback.sleepTimerMode != SleepTimerMode.OFF) {
+                                showSleepTimerSheet = true
+                            } else {
+                                viewModel.refreshCastAndAudioOutputs()
+                                showCastPickerSheet = true
+                            }
+                        }
                     )
                 }
-            }
-            if (playback.sleepTimerMode != SleepTimerMode.OFF || castState.connectedDeviceName != null) {
-                NowPlayingStatusBadge(
-                    playback = playback,
-                    progressFlow = viewModel.playbackProgress,
-                    castDeviceName = castState.connectedDeviceName,
-                    accentColor = colors.accent,
-                    onClick = {
-                        if (playback.sleepTimerMode != SleepTimerMode.OFF) {
-                            showSleepTimerSheet = true
-                        } else {
-                            viewModel.refreshCastAndAudioOutputs()
-                            showCastPickerSheet = true
-                        }
-                    }
-                )
             }
 
-            if (!showLyricsView) {
-                // Artwork
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f),
-                    contentAlignment = Alignment.Center
+            val artworkOrLyricsPane: @Composable (Modifier) -> Unit = { paneModifier ->
+                if (!showLyricsView) {
+                    BoxWithConstraints(
+                        modifier = paneModifier,
+                        contentAlignment = Alignment.Center
+                    ) {
+                        val artSize = if (isLandscapeSplit) {
+                            minOf(maxWidth, maxHeight, 320.dp).coerceAtLeast(120.dp)
+                        } else {
+                            minOf(maxWidth, maxHeight, 300.dp).coerceAtLeast(160.dp)
+                        }
+                        Surface(
+                            modifier = Modifier
+                                .size(artSize)
+                                .then(artworkSharedModifier)
+                                .scale(artworkScale),
+                            shape = RoundedCornerShape(24.dp),
+                            shadowElevation = if (playback.isPlaying) 22.dp else 10.dp,
+                            color = Color.Transparent
+                        ) {
+                            AnimatedContent(
+                                targetState = track.id,
+                                transitionSpec = {
+                                    if (reducedMotion) {
+                                        EnterTransition.None togetherWith ExitTransition.None
+                                    } else {
+                                        fadeIn(AppleMotion.mediaSpec(false)) togetherWith
+                                            fadeOut(AppleMotion.mediaSpec(false))
+                                    }
+                                },
+                                label = "now_playing_artwork"
+                            ) { _ ->
+                                ArtworkImage(
+                                    artworkUri = track.artworkUri,
+                                    contentDescription = track.title,
+                                    modifier = Modifier.fillMaxSize(),
+                                    cornerRadius = 24.dp,
+                                    decodeSizePx = 720
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    Column(
+                        modifier = paneModifier.padding(vertical = if (isCompactLandscape) 2.dp else 8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Lời bài hát (${lyricsState.result?.sourceLabel ?: "Chưa có"})",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = Color.White,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                TextButton(
+                                    onClick = { viewModel.adjustLyricsOffset(-500L) },
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+                                ) {
+                                    Text("-0.5s", color = Color.White)
+                                }
+                                TextButton(
+                                    onClick = { viewModel.adjustLyricsOffset(500L) },
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+                                ) {
+                                    Text("+0.5s", color = Color.White)
+                                }
+                                IconButton(onClick = { showLyricsSearchDialog = true }) {
+                                    Icon(Icons.Filled.Search, contentDescription = "Tìm lời thủ công", tint = Color.White)
+                                }
+                            }
+                        }
+
+                        val lines = lyricsState.result?.lines.orEmpty()
+                        NowPlayingLyricsBody(
+                            lines = lines,
+                            lyricsState = lyricsState,
+                            progressFlow = viewModel.playbackProgress,
+                            accentColor = colors.accent,
+                            onOpenSearch = { showLyricsSearchDialog = true },
+                            onSeekTo = { pos -> viewModel.seekTo(pos) },
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
+                        )
+                    }
+                }
+            }
+
+            val controlsColumn: @Composable (Modifier) -> Unit = { controlsModifier ->
+                val playButtonSize = if (isCompactLandscape) 62.dp else 72.dp
+                val playIconSize = if (isCompactLandscape) 34.dp else 40.dp
+                Column(
+                    modifier = controlsModifier,
+                    verticalArrangement = Arrangement.spacedBy(if (isCompactLandscape) 8.dp else 12.dp)
                 ) {
-                    Surface(
-                        modifier = Modifier
-                            .size(300.dp)
-                            .then(artworkSharedModifier)
-                            .scale(artworkScale),
-                        shape = RoundedCornerShape(24.dp),
-                        shadowElevation = if (playback.isPlaying) 22.dp else 10.dp,
-                        color = Color.Transparent
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
                         AnimatedContent(
                             targetState = track.id,
@@ -361,251 +464,231 @@ fun NowPlayingSheet(
                                         fadeOut(AppleMotion.mediaSpec(false))
                                 }
                             },
-                            label = "now_playing_artwork"
+                            modifier = Modifier.weight(1f),
+                            label = "now_playing_meta"
                         ) { _ ->
-                            ArtworkImage(
-                                artworkUri = track.artworkUri,
-                                contentDescription = track.title,
-                                modifier = Modifier.fillMaxSize(),
-                                cornerRadius = 24.dp,
-                                decodeSizePx = 720
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                Text(
+                                    text = track.title,
+                                    style = if (isCompactLandscape) {
+                                        MaterialTheme.typography.titleLarge
+                                    } else {
+                                        MaterialTheme.typography.headlineMedium
+                                    },
+                                    color = Color.White,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = listOfNotNull(track.artist, track.telegramTopicName).distinct().joinToString(" • "),
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = Color.White.copy(alpha = 0.80f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                        if (track.source != MusicSource.OFFLINE) {
+                            NowPlayingDownloadActionButton(
+                                status = track.downloadStatus,
+                                progress = track.downloadProgress,
+                                onStartDownload = { viewModel.downloadTrack(track) },
+                                onCancelDownload = { viewModel.cancelDownload(track) }
                             )
+                        }
+                        IconButton(onClick = { viewModel.toggleFavorite(track) }, modifier = Modifier.size(48.dp)) {
+                            Icon(
+                                imageVector = if (track.isFavorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
+                                contentDescription = "Yêu thích",
+                                tint = if (track.isFavorite) colors.accent else Color.White
+                            )
+                        }
+                    }
+
+                    // Seekbar with isolated progress ticks
+                    NowPlayingSeekBar(
+                        track = track,
+                        fallbackDurationMs = playback.durationMs,
+                        progressFlow = viewModel.playbackProgress,
+                        onSeekTo = { pos -> viewModel.seekTo(pos) }
+                    )
+
+                    // Transport Controls
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceEvenly,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        IconButton(onClick = { viewModel.toggleShuffle() }, modifier = Modifier.size(48.dp)) {
+                            Icon(
+                                Icons.Filled.Shuffle,
+                                contentDescription = "Ngẫu nhiên",
+                                tint = if (playback.shuffleEnabled) colors.accent else Color.White.copy(alpha = 0.74f)
+                            )
+                        }
+                        IconButton(onClick = { viewModel.skipPrevious() }, modifier = Modifier.size(56.dp)) {
+                            Icon(Icons.Filled.SkipPrevious, contentDescription = "Bài trước", tint = Color.White, modifier = Modifier.size(38.dp))
+                        }
+                        val playBtnInteraction = remember { MutableInteractionSource() }
+                        Surface(
+                            modifier = Modifier
+                                .size(playButtonSize)
+                                .applePressScale(playBtnInteraction, reducedMotion = reducedMotion, targetScale = 0.94f)
+                                .clip(CircleShape)
+                                .clickable(
+                                    interactionSource = playBtnInteraction,
+                                    indication = LocalIndication.current
+                                ) { viewModel.togglePlayPause() }
+                                .testTag("now_playing_play_pause"),
+                            shape = CircleShape,
+                            color = Color.White
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                val playButtonState = when {
+                                    playback.isBuffering -> 0
+                                    playback.isPlaying -> 1
+                                    else -> 2
+                                }
+                                AnimatedContent(
+                                    targetState = playButtonState,
+                                    transitionSpec = {
+                                        if (reducedMotion) {
+                                            EnterTransition.None togetherWith ExitTransition.None
+                                        } else {
+                                            (fadeIn(AppleMotion.navSpec(false)) + scaleIn(initialScale = 0.84f)) togetherWith
+                                                (fadeOut(AppleMotion.navSpec(false)) + scaleOut(targetScale = 0.84f))
+                                        }
+                                    },
+                                    label = "now_playing_play_pause_icon"
+                                ) { state ->
+                                    when (state) {
+                                        0 -> CircularProgressIndicator(
+                                            modifier = Modifier
+                                                .size(30.dp)
+                                                .testTag("now_playing_loading_spinner"),
+                                            strokeWidth = 3.dp,
+                                            color = Color.Black
+                                        )
+                                        1 -> Icon(
+                                            imageVector = Icons.Filled.Pause,
+                                            contentDescription = "Tạm dừng",
+                                            tint = Color.Black,
+                                            modifier = Modifier.size(playIconSize)
+                                        )
+                                        else -> Icon(
+                                            imageVector = Icons.Filled.PlayArrow,
+                                            contentDescription = "Phát",
+                                            tint = Color.Black,
+                                            modifier = Modifier.size(playIconSize)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        IconButton(onClick = { viewModel.skipNext() }, modifier = Modifier.size(56.dp)) {
+                            Icon(Icons.Filled.SkipNext, contentDescription = "Bài tiếp theo", tint = Color.White, modifier = Modifier.size(38.dp))
+                        }
+                        IconButton(onClick = { viewModel.cycleRepeat() }, modifier = Modifier.size(48.dp)) {
+                            Icon(
+                                imageVector = if (playback.repeatMode == RepeatMode.ONE) Icons.Filled.RepeatOne else Icons.Filled.Repeat,
+                                contentDescription = "Lặp lại",
+                                tint = if (playback.repeatMode != RepeatMode.OFF) colors.accent else Color.White.copy(alpha = 0.74f)
+                            )
+                        }
+                    }
+
+                    // Bottom Utility Row: Lyrics, EQ, Cast, Queue
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceAround,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        IconButton(onClick = { showLyricsView = !showLyricsView }, modifier = Modifier.size(48.dp)) {
+                            Icon(
+                                Icons.Filled.Lyrics,
+                                contentDescription = "Lời bài hát",
+                                tint = if (showLyricsView) colors.accent else Color.White.copy(alpha = 0.80f)
+                            )
+                        }
+                        IconButton(
+                            onClick = onOpenEqualizer,
+                            modifier = Modifier.size(48.dp).testTag("now_playing_eq_btn")
+                        ) {
+                            Icon(Icons.Filled.GraphicEq, contentDescription = "Equalizer", tint = Color.White.copy(alpha = 0.80f))
+                        }
+                        IconButton(
+                            onClick = {
+                                viewModel.refreshCastAndAudioOutputs()
+                                showCastPickerSheet = true
+                            },
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("now_playing_cast_btn")
+                        ) {
+                            Icon(
+                                imageVector = if (castState.connectedDeviceName != null) {
+                                    Icons.Filled.CastConnected
+                                } else {
+                                    Icons.Filled.Cast
+                                },
+                                contentDescription = "Chromecast / Thiết bị",
+                                tint = if (castState.connectedDeviceName != null) {
+                                    colors.accent
+                                } else {
+                                    Color.White.copy(alpha = 0.80f)
+                                }
+                            )
+                        }
+                        IconButton(onClick = { showQueueSheet = true }, modifier = Modifier.size(48.dp)) {
+                            Icon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = "Hàng đợi", tint = Color.White.copy(alpha = 0.80f))
+                        }
+                    }
+                }
+            }
+
+            if (isLandscapeSplit) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .testTag("now_playing_landscape_split")
+                ) {
+                    topHeader()
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .padding(top = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(24.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        artworkOrLyricsPane(
+                            Modifier
+                                .weight(0.45f)
+                                .fillMaxHeight()
+                        )
+                        Box(
+                            modifier = Modifier
+                                .weight(0.55f)
+                                .fillMaxHeight()
+                                .verticalScroll(rememberScrollState()),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            controlsColumn(Modifier.fillMaxWidth())
                         }
                     }
                 }
             } else {
-                // Full-screen synchronized lyrics
                 Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f)
-                        .padding(vertical = 8.dp)
+                    modifier = Modifier.fillMaxSize(),
+                    verticalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "Lời bài hát (${lyricsState.result?.sourceLabel ?: "Chưa có"})",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = Color.White
-                        )
-                        Row {
-                            TextButton(onClick = { viewModel.adjustLyricsOffset(-500L) }) {
-                                Text("-0.5s", color = Color.White)
-                            }
-                            TextButton(onClick = { viewModel.adjustLyricsOffset(500L) }) {
-                                Text("+0.5s", color = Color.White)
-                            }
-                            IconButton(onClick = { showLyricsSearchDialog = true }) {
-                                Icon(Icons.Filled.Search, contentDescription = "Tìm lời thủ công", tint = Color.White)
-                            }
-                        }
-                    }
-
-                    val lines = lyricsState.result?.lines.orEmpty()
-                    NowPlayingLyricsBody(
-                        lines = lines,
-                        lyricsState = lyricsState,
-                        progressFlow = viewModel.playbackProgress,
-                        accentColor = colors.accent,
-                        onOpenSearch = { showLyricsSearchDialog = true },
-                        onSeekTo = { pos -> viewModel.seekTo(pos) }
+                    topHeader()
+                    artworkOrLyricsPane(
+                        Modifier
+                            .fillMaxWidth()
+                            .weight(1f)
                     )
-                }
-            }
-
-            // Title, Artist & Favorite + Offline Download
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    AnimatedContent(
-                        targetState = track.id,
-                        transitionSpec = {
-                            if (reducedMotion) {
-                                EnterTransition.None togetherWith ExitTransition.None
-                            } else {
-                                fadeIn(AppleMotion.mediaSpec(false)) togetherWith
-                                    fadeOut(AppleMotion.mediaSpec(false))
-                            }
-                        },
-                        modifier = Modifier.weight(1f),
-                        label = "now_playing_meta"
-                    ) { _ ->
-                        Column(modifier = Modifier.fillMaxWidth()) {
-                            Text(
-                                text = track.title,
-                                style = MaterialTheme.typography.headlineMedium,
-                                color = Color.White,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = listOfNotNull(track.artist, track.telegramTopicName).distinct().joinToString(" • "),
-                                style = MaterialTheme.typography.titleMedium,
-                                color = Color.White.copy(alpha = 0.80f),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                    if (track.source != MusicSource.OFFLINE) {
-                        NowPlayingDownloadActionButton(
-                            status = track.downloadStatus,
-                            progress = track.downloadProgress,
-                            onStartDownload = { viewModel.downloadTrack(track) },
-                            onCancelDownload = { viewModel.cancelDownload(track) }
-                        )
-                    }
-                    IconButton(onClick = { viewModel.toggleFavorite(track) }) {
-                        Icon(
-                            imageVector = if (track.isFavorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
-                            contentDescription = "Yêu thích",
-                            tint = if (track.isFavorite) colors.accent else Color.White
-                        )
-                    }
-                }
-
-                // Seekbar with isolated progress ticks
-                NowPlayingSeekBar(
-                    track = track,
-                    fallbackDurationMs = playback.durationMs,
-                    progressFlow = viewModel.playbackProgress,
-                    onSeekTo = { pos -> viewModel.seekTo(pos) }
-                )
-
-                // Transport Controls
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceEvenly,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    IconButton(onClick = { viewModel.toggleShuffle() }, modifier = Modifier.size(48.dp)) {
-                        Icon(
-                            Icons.Filled.Shuffle,
-                            contentDescription = "Ngẫu nhiên",
-                            tint = if (playback.shuffleEnabled) colors.accent else Color.White.copy(alpha = 0.74f)
-                        )
-                    }
-                    IconButton(onClick = { viewModel.skipPrevious() }, modifier = Modifier.size(56.dp)) {
-                        Icon(Icons.Filled.SkipPrevious, contentDescription = "Bài trước", tint = Color.White, modifier = Modifier.size(38.dp))
-                    }
-                    val playBtnInteraction = remember { MutableInteractionSource() }
-                    Surface(
-                        modifier = Modifier
-                            .size(72.dp)
-                            .applePressScale(playBtnInteraction, reducedMotion = reducedMotion, targetScale = 0.94f)
-                            .clip(CircleShape)
-                            .clickable(
-                                interactionSource = playBtnInteraction,
-                                indication = LocalIndication.current
-                            ) { viewModel.togglePlayPause() }
-                            .testTag("now_playing_play_pause"),
-                        shape = CircleShape,
-                        color = Color.White
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            val playButtonState = when {
-                                playback.isBuffering -> 0
-                                playback.isPlaying -> 1
-                                else -> 2
-                            }
-                            AnimatedContent(
-                                targetState = playButtonState,
-                                transitionSpec = {
-                                    if (reducedMotion) {
-                                        EnterTransition.None togetherWith ExitTransition.None
-                                    } else {
-                                        (fadeIn(AppleMotion.navSpec(false)) + scaleIn(initialScale = 0.84f)) togetherWith
-                                            (fadeOut(AppleMotion.navSpec(false)) + scaleOut(targetScale = 0.84f))
-                                    }
-                                },
-                                label = "now_playing_play_pause_icon"
-                            ) { state ->
-                                when (state) {
-                                    0 -> CircularProgressIndicator(
-                                        modifier = Modifier
-                                            .size(30.dp)
-                                            .testTag("now_playing_loading_spinner"),
-                                        strokeWidth = 3.dp,
-                                        color = Color.Black
-                                    )
-                                    1 -> Icon(
-                                        imageVector = Icons.Filled.Pause,
-                                        contentDescription = "Tạm dừng",
-                                        tint = Color.Black,
-                                        modifier = Modifier.size(40.dp)
-                                    )
-                                    else -> Icon(
-                                        imageVector = Icons.Filled.PlayArrow,
-                                        contentDescription = "Phát",
-                                        tint = Color.Black,
-                                        modifier = Modifier.size(40.dp)
-                                    )
-                                }
-                            }
-                        }
-                    }
-                    IconButton(onClick = { viewModel.skipNext() }, modifier = Modifier.size(56.dp)) {
-                        Icon(Icons.Filled.SkipNext, contentDescription = "Bài tiếp theo", tint = Color.White, modifier = Modifier.size(38.dp))
-                    }
-                    IconButton(onClick = { viewModel.cycleRepeat() }, modifier = Modifier.size(48.dp)) {
-                        Icon(
-                            imageVector = if (playback.repeatMode == RepeatMode.ONE) Icons.Filled.RepeatOne else Icons.Filled.Repeat,
-                            contentDescription = "Lặp lại",
-                            tint = if (playback.repeatMode != RepeatMode.OFF) colors.accent else Color.White.copy(alpha = 0.74f)
-                        )
-                    }
-                }
-
-                // Bottom Utility Row: Lyrics, EQ, Cast, Queue
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceAround,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    IconButton(onClick = { showLyricsView = !showLyricsView }, modifier = Modifier.size(48.dp)) {
-                        Icon(
-                            Icons.Filled.Lyrics,
-                            contentDescription = "Lời bài hát",
-                            tint = if (showLyricsView) colors.accent else Color.White.copy(alpha = 0.80f)
-                        )
-                    }
-                    IconButton(
-                        onClick = onOpenEqualizer,
-                        modifier = Modifier.size(48.dp).testTag("now_playing_eq_btn")
-                    ) {
-                        Icon(Icons.Filled.GraphicEq, contentDescription = "Equalizer", tint = Color.White.copy(alpha = 0.80f))
-                    }
-                    IconButton(
-                        onClick = {
-                            viewModel.refreshCastAndAudioOutputs()
-                            showCastPickerSheet = true
-                        },
-                        modifier = Modifier
-                            .size(48.dp)
-                            .testTag("now_playing_cast_btn")
-                    ) {
-                        Icon(
-                            imageVector = if (castState.connectedDeviceName != null) {
-                                Icons.Filled.CastConnected
-                            } else {
-                                Icons.Filled.Cast
-                            },
-                            contentDescription = "Chromecast / Thiết bị",
-                            tint = if (castState.connectedDeviceName != null) {
-                                colors.accent
-                            } else {
-                                Color.White.copy(alpha = 0.80f)
-                            }
-                        )
-                    }
-                    IconButton(onClick = { showQueueSheet = true }, modifier = Modifier.size(48.dp)) {
-                        Icon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = "Hàng đợi", tint = Color.White.copy(alpha = 0.80f))
-                    }
+                    controlsColumn(Modifier.fillMaxWidth())
                 }
             }
         }
@@ -629,7 +712,7 @@ fun NowPlayingSheet(
             currentIndex = playback.currentIndex,
             onDismiss = { showQueueSheet = false },
             onSelectTrack = { item ->
-                viewModel.playTrack(item, playback.queue)
+                viewModel.selectTrackInCurrentQueue(item)
                 showQueueSheet = false
             }
         )
@@ -845,10 +928,11 @@ private fun NowPlayingLyricsBody(
     progressFlow: StateFlow<PlaybackProgress>,
     accentColor: Color,
     onOpenSearch: () -> Unit,
-    onSeekTo: (Long) -> Unit
+    onSeekTo: (Long) -> Unit,
+    modifier: Modifier = Modifier
 ) {
     if (lines.isEmpty()) {
-        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(
                     "Chưa có lời bài hát cho bài này",
@@ -869,7 +953,7 @@ private fun NowPlayingLyricsBody(
         val effectivePos = progress.positionMs + lyricsState.offsetMs
         val activeIdx = lines.indexOfLast { it.timestampMs <= effectivePos }.coerceAtLeast(0)
         LazyColumn(
-            modifier = Modifier.fillMaxSize(),
+            modifier = modifier.fillMaxSize(),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             itemsIndexed(lines) { idx, line ->
@@ -1205,7 +1289,12 @@ fun NowPlayingQueueSheet(
                 color = colors.textPrimary
             )
             Spacer(modifier = Modifier.height(10.dp))
-            LazyColumn(modifier = Modifier.height(340.dp)) {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f, fill = false)
+                    .heightIn(max = 340.dp)
+            ) {
                 itemsIndexed(queue) { idx, item ->
                     Row(
                         modifier = Modifier

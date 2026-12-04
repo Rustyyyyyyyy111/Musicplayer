@@ -179,7 +179,11 @@ fun YouTubePlaylistDetailScreen(
                         ) {
                             Button(
                                 onClick = {
-                                    viewModel.playTrack(detailState.tracks.first(), detailState.tracks)
+                                    viewModel.playTrack(
+                                        detailState.tracks.first(),
+                                        detailState.tracks,
+                                        isPlaylistContext = true
+                                    )
                                 },
                                 colors = ButtonDefaults.buttonColors(containerColor = colors.accent),
                                 shape = RoundedCornerShape(14.dp),
@@ -264,7 +268,13 @@ fun YouTubePlaylistDetailScreen(
                     TrackRowItem(
                         track = track,
                         isCurrent = playback.currentTrack?.id == track.id,
-                        onPlay = { viewModel.playTrack(track, detailState.tracks) },
+                        onPlay = {
+                            viewModel.playTrack(
+                                track,
+                                detailState.tracks,
+                                isPlaylistContext = true
+                            )
+                        },
                         onToggleFavorite = { viewModel.toggleFavorite(track) },
                         onDownload = { viewModel.downloadTrack(track) },
                         onAddToQueue = { viewModel.addToQueueNext(track) },

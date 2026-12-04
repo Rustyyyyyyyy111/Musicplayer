@@ -155,6 +155,9 @@ interface TrackDao {
     @Query("UPDATE tracks SET lastPlayedEpochMs = :timestamp, playCount = playCount + 1 WHERE id = :trackId")
     suspend fun markPlayed(trackId: String, timestamp: Long)
 
+    @Query("UPDATE tracks SET playCount = 0, lastPlayedEpochMs = 0")
+    suspend fun resetListeningHistoryAndCounts()
+
     @Query("UPDATE tracks SET downloadStatus = :status, downloadProgress = :progress, localPath = :localPath WHERE id = :trackId")
     suspend fun updateDownloadState(trackId: String, status: String, progress: Float, localPath: String?)
 
@@ -360,6 +363,18 @@ interface PlaylistDao {
         if (refs.isNotEmpty()) {
             addTrackRefs(refs)
         }
+    }
+
+    @Query("DELETE FROM playlist_tracks WHERE playlistId IN (SELECT id FROM playlists WHERE isSmartMix = 1)")
+    suspend fun deleteSmartMixTrackRefs()
+
+    @Query("DELETE FROM playlists WHERE isSmartMix = 1")
+    suspend fun deleteSmartMixPlaylistsOnly()
+
+    @Transaction
+    suspend fun deleteSmartMixPlaylists() {
+        deleteSmartMixTrackRefs()
+        deleteSmartMixPlaylistsOnly()
     }
 }
 

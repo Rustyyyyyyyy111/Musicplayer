@@ -48,6 +48,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -88,8 +89,10 @@ fun SearchScreen(
     val exploreState by viewModel.exploreState.collectAsStateWithLifecycle()
     val playback by viewModel.playbackState.collectAsStateWithLifecycle()
 
-    // Local TextFieldValue keeps IME composition & cursor selection completely isolated from ViewModel flows
-    var textFieldValue by remember { mutableStateOf(TextFieldValue(searchState.query)) }
+    // Local TextFieldValue keeps IME composition & cursor selection isolated from ViewModel flows and survives rotation
+    var textFieldValue by rememberSaveable(stateSaver = TextFieldValue.Saver) {
+        mutableStateOf(TextFieldValue(searchState.query))
+    }
 
     val voiceSearchLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -196,24 +199,31 @@ fun SearchScreen(
             .fillMaxSize()
             .testTag("search_screen")
     ) {
-        val isLandscape = maxWidth >= 600.dp
+        val isLandscape = maxWidth >= 600.dp || (maxWidth > maxHeight && maxHeight < 520.dp)
+        val isCompactHeight = isLandscape && maxHeight < 500.dp
 
         Column(modifier = Modifier.fillMaxSize()) {
             Column(
                 modifier = Modifier.padding(
                     horizontal = 16.dp,
-                    vertical = if (isLandscape) 6.dp else 10.dp
+                    vertical = if (isCompactHeight) 4.dp else if (isLandscape) 6.dp else 10.dp
                 ),
-                verticalArrangement = Arrangement.spacedBy(if (isLandscape) 8.dp else 12.dp)
+                verticalArrangement = Arrangement.spacedBy(
+                    if (isCompactHeight) 6.dp else if (isLandscape) 8.dp else 12.dp
+                )
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
                         text = if (showExploreFeed) "Khám phá" else "Tìm kiếm",
-                        style = if (isLandscape) MaterialTheme.typography.headlineLarge else MaterialTheme.typography.displayLarge,
+                        style = when {
+                            isCompactHeight -> MaterialTheme.typography.headlineSmall
+                            isLandscape -> MaterialTheme.typography.headlineLarge
+                            else -> MaterialTheme.typography.displayLarge
+                        },
                         fontWeight = FontWeight.Bold,
                         color = colors.textPrimary,
                         maxLines = 1
@@ -224,6 +234,19 @@ fun SearchScreen(
                                 .weight(1f)
                                 .widthIn(max = 520.dp)
                         )
+                        if (searchState.activeTab == UnifiedSearchTab.YOUTUBE_MUSIC) {
+                            Button(
+                                onClick = {
+                                    viewModel.updateSearchQuery(textFieldValue.text)
+                                    viewModel.submitUnifiedSearch()
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = colors.accent),
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier.testTag("yt_search_submit")
+                            ) {
+                                Text("Tìm", maxLines = 1, softWrap = false)
+                            }
+                        }
                     } else {
                         Spacer(modifier = Modifier.weight(1f))
                     }
@@ -295,17 +318,19 @@ fun SearchScreen(
                                 )
                             }
                         }
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Button(
-                            onClick = {
-                                viewModel.updateSearchQuery(textFieldValue.text)
-                                viewModel.submitUnifiedSearch()
-                            },
-                            colors = ButtonDefaults.buttonColors(containerColor = colors.accent),
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier.testTag("yt_search_submit")
-                        ) {
-                            Text("Tìm", maxLines = 1, softWrap = false)
+                        if (!isLandscape) {
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Button(
+                                onClick = {
+                                    viewModel.updateSearchQuery(textFieldValue.text)
+                                    viewModel.submitUnifiedSearch()
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = colors.accent),
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier.testTag("yt_search_submit")
+                            ) {
+                                Text("Tìm", maxLines = 1, softWrap = false)
+                            }
                         }
                     }
                 }

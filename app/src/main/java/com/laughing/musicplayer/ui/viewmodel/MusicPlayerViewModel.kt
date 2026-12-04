@@ -74,6 +74,8 @@ import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.concurrent.atomic.AtomicInteger
@@ -305,6 +307,18 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
     private var youtubeRadioActive = false
     @Volatile
     private var youtubeRadioTopUpSeedId: String? = null
+    private val youtubeRadioSeenLock = Any()
+    private val youtubeRadioSessionSeenIds = LinkedHashSet<String>()
+    private val youtubeRadioSessionSeenSigs = LinkedHashSet<String>()
+    private val youtubeRadioAttemptedSeedIds = HashSet<String>()
+    private var youtubeRadioVariationCounter = 0
+
+    private val resetPersonalizationMutex = Mutex()
+    private val _isResettingPersonalization = MutableStateFlow(false)
+    val isResettingPersonalization: StateFlow<Boolean> = _isResettingPersonalization.asStateFlow()
+
+    internal val isYouTubeRadioActiveForTest: Boolean
+        get() = youtubeRadioActive
 
     @OptIn(FlowPreview::class)
     private val youtubeSearchTrigger: Flow<Pair<String, Int>> = merge(
@@ -499,22 +513,24 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
                     }
                 }
         }
+        container.playerController.isContinuousRadioActive = { youtubeRadioActive }
+        container.playerController.onAutoExpandQueue = { currentTrack, excludeIds ->
+            expandUpNextAtQueueEnd(currentTrack = currentTrack, controllerExcludeIds = excludeIds)
+        }
         viewModelScope.launch {
             playbackState
                 .map { Triple(it.currentTrack?.id, it.currentIndex, it.queue.size) }
                 .distinctUntilChanged()
                 .collect { (_, currentIndex, queueSize) ->
                     if (!youtubeRadioActive || currentIndex < 0 || queueSize <= 0) return@collect
-                    val current = playbackState.value.currentTrack ?: return@collect
-                    if (current.source != MusicSource.YOUTUBE_MUSIC) {
-                        youtubeRadioActive = false
-                        return@collect
-                    }
+                    val snapshot = playbackState.value
+                    val current = snapshot.currentTrack ?: return@collect
+                    if (current.source != MusicSource.YOUTUBE_MUSIC) return@collect
                     val remainingAhead = queueSize - 1 - currentIndex
-                    if (remainingAhead <= 2) {
-                        val tailTrack = playbackState.value.queue.lastOrNull() ?: current
-                        if (youtubeRadioTopUpSeedId != tailTrack.id && youtubeRadioJob?.isActive != true) {
-                            topUpYouTubeRadioQueue(tailTrack, expectedPlayingId = current.id)
+                    if (remainingAhead <= 5 && youtubeRadioJob?.isActive != true) {
+                        val candidateSeed = pickNextRadioSeed(snapshot.queue, current) ?: return@collect
+                        if (youtubeRadioTopUpSeedId != candidateSeed.id || remainingAhead <= 1) {
+                            topUpYouTubeRadioQueue(candidateSeed, expectedPlayingId = current.id)
                         }
                     }
                 }
@@ -600,12 +616,21 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
             return
         }
         val safeIdx = startIndex.coerceIn(0, tracks.lastIndex)
-        playTrack(tracks[safeIdx], tracks)
+        playTrack(tracks[safeIdx], tracks, isPlaylistContext = true)
     }
 
-    fun playYouTubeSearchRadio(track: Track) {
+    fun playYouTubeSearchRadio(track: Track) = playYouTubeRadio(track)
+
+    fun playYouTubeRadio(track: Track) {
         youtubeRadioJob?.cancel()
         youtubeRadioTopUpSeedId = null
+        synchronized(youtubeRadioSeenLock) {
+            youtubeRadioSessionSeenIds.clear()
+            youtubeRadioSessionSeenSigs.clear()
+            youtubeRadioAttemptedSeedIds.clear()
+            youtubeRadioVariationCounter = 0
+        }
+        recordSessionSeenTracks(listOf(track))
         youtubeRadioActive = true
         container.playerController.playQueue(listOf(track), 0)
 
@@ -614,18 +639,18 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
             delay(450L)
             val currentId = playbackState.value.currentTrack?.id
             if (!youtubeRadioActive || (currentId != null && currentId != track.id)) return@launch
-            val existingIds = playbackState.value.queue.map { it.id }.toSet() + track.id
-            val related = container.youTubeMusicRepository.fetchRelatedTracks(
-                seedTrack = track,
-                excludeIds = existingIds,
-                limit = 15
-            ).getOrDefault(emptyList())
-
-            if (related.isNotEmpty()) {
+            val currentQueue = playbackState.value.queue
+            val nextBatch = fetchUpNextCandidatesWithFallback(
+                seedTracks = listOf(track),
+                currentQueue = currentQueue,
+                limit = 20,
+                allowOfflineFallback = true
+            )
+            if (nextBatch.isNotEmpty()) {
                 withContext(Dispatchers.Main) {
                     if (!youtubeRadioActive) return@withContext
                     container.playerController.appendTracksToQueue(
-                        tracks = related,
+                        tracks = nextBatch,
                         expectedCurrentTrackId = track.id
                     )
                 }
@@ -637,12 +662,26 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
         youtubeRadioTopUpSeedId = seedTrack.id
         youtubeRadioJob?.cancel()
         youtubeRadioJob = viewModelScope.launch(Dispatchers.IO) {
-            val existingIds = playbackState.value.queue.map { it.id }.toSet()
-            val more = container.youTubeMusicRepository.fetchRelatedTracks(
-                seedTrack = seedTrack,
-                excludeIds = existingIds,
-                limit = 12
-            ).getOrDefault(emptyList())
+            val snapshot = playbackState.value
+            val current = snapshot.currentTrack
+            if (!youtubeRadioActive || current?.id != expectedPlayingId) return@launch
+            val seeds = buildList {
+                add(seedTrack)
+                snapshot.queue.asReversed()
+                    .filter { it.source == MusicSource.YOUTUBE_MUSIC && it.id != seedTrack.id }
+                    .take(2)
+                    .forEach(::add)
+                if (current.source == MusicSource.YOUTUBE_MUSIC && current.id != seedTrack.id) {
+                    add(current)
+                }
+            }.distinctBy { it.id }
+
+            val more = fetchUpNextCandidatesWithFallback(
+                seedTracks = seeds,
+                currentQueue = snapshot.queue,
+                limit = 15,
+                allowOfflineFallback = true
+            )
             if (more.isNotEmpty()) {
                 withContext(Dispatchers.Main) {
                     if (!youtubeRadioActive) return@withContext
@@ -652,6 +691,147 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
                     )
                 }
             }
+        }
+    }
+
+    private fun pickNextRadioSeed(queue: List<Track>, current: Track): Track? {
+        val youtubeQueue = queue.filter { it.source == MusicSource.YOUTUBE_MUSIC }
+        val unattempted = synchronized(youtubeRadioSeenLock) {
+            youtubeQueue.asReversed().firstOrNull { it.id !in youtubeRadioAttemptedSeedIds }
+        }
+        return unattempted ?: youtubeQueue.lastOrNull() ?: current.takeIf { it.source == MusicSource.YOUTUBE_MUSIC }
+    }
+
+    private suspend fun expandUpNextAtQueueEnd(
+        currentTrack: Track,
+        controllerExcludeIds: Set<String>
+    ): List<Track> {
+        val queue = playbackState.value.queue
+        recordSessionSeenTracks(queue + currentTrack)
+        val youtubeSeeds = if (youtubeRadioActive || currentTrack.source == MusicSource.YOUTUBE_MUSIC) {
+            (listOf(currentTrack) + queue.asReversed())
+                .filter { it.source == MusicSource.YOUTUBE_MUSIC }
+                .distinctBy { it.id }
+                .take(3)
+        } else {
+            emptyList()
+        }
+
+        if (youtubeSeeds.isNotEmpty()) {
+            return fetchUpNextCandidatesWithFallback(
+                seedTracks = youtubeSeeds,
+                currentQueue = queue,
+                limit = 15,
+                allowOfflineFallback = true,
+                extraExcludeIds = controllerExcludeIds
+            )
+        }
+
+        val (excludeIds, excludeSigs) = snapshotSessionExclusions(queue, controllerExcludeIds)
+        val (fallbackTracks, fallbackSource) = container.playlistAndSmartMixManager.suggestLocalThenTelegramFallback(
+            currentTrack = currentTrack,
+            alreadyQueuedIds = excludeIds,
+            alreadySeenSignatures = excludeSigs,
+            limit = 10
+        )
+        if (fallbackTracks.isNotEmpty()) {
+            recordSessionSeenTracks(fallbackTracks)
+            container.activityLogger.log(
+                "UP_NEXT_FALLBACK",
+                "INFO",
+                "Hết hàng đợi — phát tiếp từ thư viện ${fallbackSource?.labelVi ?: "nội bộ"} (${fallbackTracks.size} bài, nguồn dự phòng)"
+            )
+        }
+        return fallbackTracks
+    }
+
+    private suspend fun fetchUpNextCandidatesWithFallback(
+        seedTracks: List<Track>,
+        currentQueue: List<Track>,
+        limit: Int,
+        allowOfflineFallback: Boolean,
+        extraExcludeIds: Set<String> = emptySet()
+    ): List<Track> {
+        val (initialExcludeIds, initialExcludeSigs) = snapshotSessionExclusions(currentQueue, extraExcludeIds)
+        val collected = mutableListOf<Track>()
+        val workingIds = initialExcludeIds.toMutableSet()
+        val workingSigs = initialExcludeSigs.toMutableSet()
+
+        for (seed in seedTracks.take(2)) {
+            if (collected.size >= limit) break
+            if (seed.source != MusicSource.YOUTUBE_MUSIC) continue
+            val variation = synchronized(youtubeRadioSeenLock) {
+                youtubeRadioAttemptedSeedIds.add(seed.id)
+                youtubeRadioVariationCounter++
+            }
+            val result = container.youTubeMusicRepository.fetchRelatedTracks(
+                seedTrack = seed,
+                excludeIds = workingIds,
+                limit = limit - collected.size,
+                variationSeed = variation
+            )
+            val hits = result.getOrDefault(emptyList())
+            hits.forEach { candidate ->
+                val sig = trackSignature(candidate)
+                if (workingIds.add(candidate.id) && workingSigs.add(sig)) {
+                    collected += candidate
+                }
+            }
+        }
+
+        if (collected.isNotEmpty()) {
+            recordSessionSeenTracks(collected)
+            return collected
+        }
+
+        if (!allowOfflineFallback) return emptyList()
+        val primarySeed = seedTracks.firstOrNull() ?: currentQueue.lastOrNull() ?: return emptyList()
+        val (fallbackTracks, fallbackSource) = container.playlistAndSmartMixManager.suggestLocalThenTelegramFallback(
+            currentTrack = primarySeed,
+            alreadyQueuedIds = workingIds,
+            alreadySeenSignatures = workingSigs,
+            limit = 10
+        )
+        if (fallbackTracks.isNotEmpty()) {
+            recordSessionSeenTracks(fallbackTracks)
+            container.activityLogger.log(
+                "UP_NEXT_FALLBACK",
+                "INFO",
+                "Đề xuất YouTube không khả dụng hoặc đã hết — phát tiếp từ thư viện ${fallbackSource?.labelVi ?: "nội bộ"} (${fallbackTracks.size} bài, nguồn dự phòng)"
+            )
+        }
+        return fallbackTracks
+    }
+
+    private fun trackSignature(track: Track): String {
+        return "${track.title.trim().lowercase()}|${track.artist.trim().lowercase()}"
+    }
+
+    private fun recordSessionSeenTracks(tracks: List<Track>) {
+        if (tracks.isEmpty()) return
+        synchronized(youtubeRadioSeenLock) {
+            tracks.forEach { t ->
+                youtubeRadioSessionSeenIds.add(t.id)
+                youtubeRadioSessionSeenSigs.add(trackSignature(t))
+            }
+        }
+    }
+
+    private fun snapshotSessionExclusions(
+        currentQueue: List<Track>,
+        extraIds: Set<String> = emptySet()
+    ): Pair<Set<String>, Set<String>> {
+        return synchronized(youtubeRadioSeenLock) {
+            val ids = HashSet<String>(youtubeRadioSessionSeenIds.size + currentQueue.size + extraIds.size).apply {
+                addAll(youtubeRadioSessionSeenIds)
+                addAll(extraIds)
+                currentQueue.forEach { add(it.id) }
+            }
+            val sigs = HashSet<String>(youtubeRadioSessionSeenSigs.size + currentQueue.size).apply {
+                addAll(youtubeRadioSessionSeenSigs)
+                currentQueue.forEach { add(trackSignature(it)) }
+            }
+            ids to sigs
         }
     }
 
@@ -758,13 +938,41 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
             .sortedByDescending { it.trackCount }
     }
 
-    fun playTrack(track: Track, contextList: List<Track>? = null) {
-        youtubeRadioActive = false
+    fun selectTrackInCurrentQueue(track: Track) {
+        val currentQueue = playbackState.value.queue
+        val idx = currentQueue.indexOfFirst { it.id == track.id }
+        if (idx >= 0) {
+            container.playerController.playQueue(currentQueue, idx)
+        } else {
+            playTrack(track)
+        }
+    }
+
+    fun playTrack(
+        track: Track,
+        contextList: List<Track>? = null,
+        isPlaylistContext: Boolean = false
+    ) {
+        if (!isPlaylistContext && track.source == MusicSource.YOUTUBE_MUSIC && (contextList == null || contextList.size <= 1)) {
+            playYouTubeRadio(track)
+            return
+        }
         youtubeRadioJob?.cancel()
         youtubeRadioTopUpSeedId = null
+        val shouldContinueYouTubeRadio = !isPlaylistContext && track.source == MusicSource.YOUTUBE_MUSIC
+        youtubeRadioActive = shouldContinueYouTubeRadio
+        synchronized(youtubeRadioSeenLock) {
+            youtubeRadioSessionSeenIds.clear()
+            youtubeRadioSessionSeenSigs.clear()
+            youtubeRadioAttemptedSeedIds.clear()
+            youtubeRadioVariationCounter = 0
+        }
         val normalizedTrack = normalizeTelegramTrackForPlayback(track)
         if (contextList != null && contextList.isNotEmpty()) {
             val normalizedList = contextList.map { normalizeTelegramTrackForPlayback(it) }
+            if (shouldContinueYouTubeRadio) {
+                recordSessionSeenTracks(normalizedList)
+            }
             val idx = normalizedList.indexOfFirst { it.id == normalizedTrack.id }.coerceAtLeast(0)
             container.playerController.playQueue(normalizedList, idx)
         } else {
@@ -1570,6 +1778,68 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
         viewModelScope.launch {
             val freed = container.cacheManager.clearTemporaryCache()
             postToast("Đã dọn ${freed / (1024 * 1024)} MB bộ đệm (giữ nguyên bài hát đã lưu)")
+        }
+    }
+
+    fun resetRecommendationsAndHistory(): Job {
+        return viewModelScope.launch {
+            if (_isResettingPersonalization.value) return@launch
+            _isResettingPersonalization.value = true
+            try {
+                withContext(Dispatchers.IO) {
+                    resetPersonalizationMutex.withLock {
+                        trackDao.resetListeningHistoryAndCounts()
+                        db.playlistDao().deleteSmartMixPlaylists()
+                        container.listeningBehaviorStore.resetAll()
+                        container.youTubeMusicRepository.clearRelatedCache()
+
+                        synchronized(youtubeRadioSeenLock) {
+                            youtubeRadioSessionSeenIds.clear()
+                            youtubeRadioSessionSeenSigs.clear()
+                            youtubeRadioAttemptedSeedIds.clear()
+                            youtubeRadioVariationCounter = 0
+                        }
+                        youtubeRadioTopUpSeedId = null
+
+                        aiSmartMixRefreshSeed = 0
+                        generatedAiMixThisSession = true
+                        aiSmartMixJob?.cancel()
+
+                        val library = trackDao.getAllTracksOnce().map { it.toDomain() }
+                        val freshSnapshot = container.listeningBehaviorStore.getSnapshot()
+                        val allowOnline = !isRobolectricEnv()
+                        val baselineMix = container.aiSmartMixEngine.generatePersonalMix(
+                            allTracks = library,
+                            snapshot = freshSnapshot,
+                            refreshSeed = 0,
+                            allowOnlineDiscovery = allowOnline
+                        )
+                        _aiSmartPlaylistState.value = AiSmartPlaylistUiState(
+                            isGenerating = false,
+                            hasGenerated = true,
+                            mixTitle = baselineMix.mixTitle,
+                            mixSubtitle = baselineMix.mixSubtitle,
+                            timeBucketLabel = baselineMix.timeBucket.labelVi,
+                            topTags = baselineMix.topTags,
+                            tracks = baselineMix.tracks,
+                            discoveryTrackIds = baselineMix.discoveryTrackIds,
+                            familiarCount = baselineMix.familiarCount,
+                            discoveryCount = baselineMix.discoveryCount
+                        )
+                        container.activityLogger.log(
+                            "PERSONALIZATION",
+                            "INFO",
+                            "Đã đặt lại đề xuất cá nhân hóa, lượt phát và lịch sử nghe"
+                        )
+                    }
+                }
+                postToast("Đã đặt lại đề xuất và lịch sử nghe")
+            } catch (err: Throwable) {
+                if (err is kotlinx.coroutines.CancellationException) throw err
+                postToast("Không thể đặt lại dữ liệu: ${err.message ?: "Lỗi không xác định"}")
+            } finally {
+                _isResettingPersonalization.value = false
+            }
         }
     }
 

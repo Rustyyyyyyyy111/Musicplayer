@@ -10,7 +10,7 @@
 **Music Player** is an Android audio player application (`com.laughing.musicplayer`) designed around personal music libraries across three integrated sources:
 
 - **Telegram (Personal Account via TDLib)**: Stream and download audio files (`FLAC`, `MP3`, `M4A`, `ALAC`, `WAV`, `OGG`, `OPUS`, `AAC`, `APE`) from personal Telegram chats, groups, channels, and **Forum Topics** (mapped like artists/collections).
-- **YouTube Music / YouTube (via NewPipeExtractor + Optional WebView Cookie Session)**: Search tracks, channels, and playlists, explore mood/genre shelves, stream audio-only (`OPUS` / `M4A`), cache streams temporarily, and download tracks offline via WorkManager.
+- **YouTube (Audio-Only via NewPipeExtractor `ServiceList.YouTube` + Optional WebView Cookie Session)**: Search regular YouTube tracks, channels, and playlists, explore mood/genre shelves, stream audio-only (`OPUS` first, `M4A` fallback — no video playback), auto-expand continuous "Up Next" queues, cache streams temporarily, and download tracks offline via WorkManager.
 - **Local / Offline Device Library**: Index tracks from Android `MediaStore`, `/sdcard/Music/Musicplayer/`, `/sdcard/Music Player/YouTube/`, or any user-chosen folder via Storage Access Framework (`SAF`), and edit embedded audio tags (`MP3`, `FLAC`, `M4A`).
 
 ### Verified Core Capabilities vs. Platform / Optional Behavior
@@ -27,7 +27,7 @@
 ## 2. Features
 
 ### Interface & Experience
-- **Apple Music-Inspired Adaptive UI (`vi-VN`)**: Switches automatically between a bottom `NavigationBar` (`< 600.dp`) and a side `NavigationRail` (`>= 600.dp`) with edge-to-edge insets, persistent `FloatingMiniPlayer`, and expandable `NowPlayingSheet`.
+- **Apple Music-Inspired Adaptive UI (`vi-VN`)**: Switches automatically between a bottom `NavigationBar` (`< 600.dp`) and a vertically scrollable side `NavigationRail` (`>= 600.dp`) with safe-area window insets, persistent `FloatingMiniPlayer` clearance, compact landscape `SearchScreen` header/inline search controls, and a responsive `NowPlayingSheet` (single-column in portrait, two-column split with dynamic artwork/lyrics left and scrollable controls right in landscape) plus vertically scrollable modal sheets.
 - **3 Visual Themes**:
   - **Light**: Clean light surface with `#FA243C` accent.
   - **Dark OLED**: True black (`#000000`) & `#1C1C1E` cards.
@@ -39,10 +39,10 @@
   - Multi-account slot support (`SecureCredentialStore`), phone + OTP + 2FA login, strictly read-only client policy (does not send messages or mutate chats).
   - Supports private chats, Saved Messages, basic groups, supergroups, channels, and **Forum Topics**.
   - Progressive audio streaming via custom `tg://` `DataSource` (`TelegramAudioDataSource`) and Room delta sync checkpoints (`SyncCheckpointEntity`).
-- **YouTube Music Source (`YouTubeMusicRepository`)**:
-  - Live NewPipeExtractor search across tracks (`videos`), `channels`, and `playlists`, plus `YouTubePlaylistDetailScreen` and mood/trending browse shelves.
-  - Optional Google/YouTube Music WebView login (`YouTubeAuthScreen`) with encrypted cookie persistence (`YouTubeSessionCookieManager`).
-  - Automatic continuous queue ("Up Next" radio suggestions) and Opus-first audio stream selection.
+- **Regular YouTube Audio-Only Source (`YouTubeMusicRepository`)**:
+  - Live NewPipeExtractor (`ServiceList.YouTube`) search across regular YouTube videos, `channels`, and `playlists`, plus `YouTubePlaylistDetailScreen` and mood/trending browse shelves.
+  - Optional Google/YouTube WebView login (`YouTubeAuthScreen`) with encrypted cookie persistence (`YouTubeSessionCookieManager`).
+  - Automatic continuous "Up Next" queue for any YouTube track played outside an explicit playlist (fetching watch-page related streams, related Mix playlists, and diversified regular YouTube queries with session-wide deduplication), **Opus-first / M4A fallback** audio-only stream selection, and deterministic `RepeatMode.OFF` library fallback (**Local Offline first, then Telegram**) when online recommendations are exhausted or unavailable.
 - **Offline & Local Scanning (`OfflineMusicRepository`)**:
   - Dual-mode scanner (`LocalMusicScannerSheet`): full-device `MediaStore` scan + recursive SAF `DocumentFile` folder scan.
   - Reconciles deleted local files (`@Transaction` track + playlist-ref pruning) while preserving SAF `content://` entries on `SecurityException` and leaving cloud tracks untouched.
@@ -61,7 +61,7 @@
   - **Offline Audio Tag Editor (`AudioTagEditor`)**: Edits title, artist, album, album artist, genre, and year in `MP3` (ID3v2.3 UTF-16), `FLAC` (VorbisComment), and `M4A` (`moov/udta/meta/ilst` atoms with `stco`/`co64` offset rewriting), with SAF write-through and `RecoverableSecurityException` handling.
 
 ### Library Intelligence & Utilities
-- **On-Device AI Smart Mix (`AiSmartMixEngine`)**: Scores local tracks (and optional YouTube Music discovery when enabled) using time-of-day listening buckets, artist/keyword affinity, completion rate, and early-skip penalties stored in `ListeningBehaviorStore`.
+- **On-Device AI Smart Mix (`AiSmartMixEngine`) & Personalization Reset**: Scores local tracks (and optional YouTube discovery when enabled) using time-of-day listening buckets, artist/keyword affinity, completion rate, and early-skip penalties stored in `ListeningBehaviorStore`. Includes **Đặt lại đề xuất & lịch sử nghe** in *Cài đặt > Nhạc và phát lại* (with confirmation dialog) to clear listening history, track play counts, behavioral signals, auto-generated `isSmartMix` mixes, and in-memory YouTube related caches while preserving Favorites, user playlists, local files, accounts, and audio settings.
 - **Smart Playlists (`PlaylistAndSmartMixManager`)**: *Recently Added*, *Not Played in 30 Days*, *Most Played This Month*, *High Energy (>=130 BPM)*, and genre playlists.
 - **User Playlists & M3U Import/Export**: Create, rename, delete, reorder, add/remove tracks via `LibraryScreen` & `AddToPlaylistDialog`, view playlist detail headers/tracklists, prevent duplicate entries, perform atomic `@Transaction` Room cleanup, and import/export `.m3u` files.
 - **Duplicate Detector (`DuplicateDetector`)**: Groups duplicate tracks by normalized title/artist/duration while separating remixes/covers, recommending the highest-quality format (`FLAC > ALAC > WAV > APE > OPUS > M4A > AAC > MP3 > OGG`).
@@ -183,7 +183,7 @@ flowchart TB
     └── src/
         ├── androidTest/java/com/laughing/musicplayer/
         │   └── ExampleInstrumentedTest.kt
-        ├── test/java/com/laughing/musicplayer/    # Unit & Robolectric test suites (12 files)
+        ├── test/java/com/laughing/musicplayer/    # Unit & Robolectric test suites (13 files)
         └── main/
             ├── AndroidManifest.xml                # Permissions, services, widgets, FileProvider, Auto/Cast meta
             ├── res/
@@ -234,10 +234,10 @@ flowchart TB
   - Resolves stale TDLib `fileId`s across app restarts via `getRemoteFile(remoteId)` and `getMessage(chatId, messageId)` fallback.
   - Polls contiguous downloaded ranges via `downloadFile(offset, limit)` and strictly clamps read lengths against TDLib sparse preallocated files to avoid reading zero-filled holes.
 
-### YouTube Music / YouTube (`data/youtube/`)
-- **Extraction (`YouTubeMusicRepository`)**: Initializes NewPipeExtractor (`NewPipe.init(...)`) using `NetworkProxyManager.getHttpClient()` and `YouTubeSessionCookieManager`.
-- **Search & Shelves**: Searches YouTube tabs (`Videos`, `Channels`, `Playlists`), extracts playlist/channel contents, fetches "Up Next" / related tracks, and filters playable streams without artificial duration caps (supports shorts, full albums, DJ mixes, and live streams).
-- **Audio Stream Selection**: Strictly prioritizes highest-bitrate **Opus (`WEBMA_OPUS`)**, falling back to **`M4A`** and other audio streams.
+### Regular YouTube Audio-Only (`data/youtube/`)
+- **Extraction (`YouTubeMusicRepository`)**: Initializes NewPipeExtractor (`NewPipe.init(...)` / `ServiceList.YouTube`) using `NetworkProxyManager.getHttpClient()` and `YouTubeSessionCookieManager`.
+- **Search, Shelves & Up Next Expansion**: Searches regular YouTube tabs (`Videos`, `Channels`, `Playlists`), extracts playlist/channel contents, filters playable streams without artificial duration caps, and builds continuous "Up Next" queues when playing any YouTube track outside an explicit playlist (combining watch-page `relatedItems`, related Mix playlists, diversified seed-rotated video queries, session deduplication, and Local Offline → Telegram fallbacks under `RepeatMode.OFF`).
+- **Audio Stream Selection**: Audio-only playback (no video streaming); strictly prioritizes highest-bitrate **Opus (`WEBMA_OPUS`)**, falling back to **`M4A`** and other audio streams.
 - **Authenticated Cookies (`YouTubeSessionCookieManager`)**: Captures Google/YouTube Music session cookies from an in-app `WebView` (`YouTubeAuthScreen`), encrypts the cookie header in `SecureCredentialStore`, and injects it on `youtube.com`, `music.youtube.com`, and `googlevideo.com` requests.
 - **Offline Downloads (`YouTubeDownloadManager`, `YouTubeDownloadWorker`)**: Enqueues unique WorkManager tasks running as foreground `dataSync` notifications with live `%` progress, cancellation support, MediaStore/SAF saving, and Room updates.
 
@@ -356,7 +356,7 @@ gradle :app:assembleRelease
 
 ### DataStore & Encrypted Storage
 - **`SettingsDataStore` (`user_settings.preferences_pb`)**: Stores theme mode, crossfade duration, EQ preset & 10 band gains, preamp, clipping protection, Auto-EQ, loudness normalization, shuffle/repeat, sleep fade-out toggle, lock-screen lyrics toggle, lyric offset, active Telegram account slot, proxy settings, cache cap, SAF tree URI, playback checkpoint (`lastTrackId`, `lastPositionMs`), and login flags.
-- **`ListeningBehaviorStore` (`listening_behavior.preferences_pb`)**: JSON-serialized behavioral signals per track (starts, completions, early skips), artist/keyword affinity, and time-of-day genre histogram (`Morning`, `Afternoon`, `Evening`, `Late Night`).
+- **`ListeningBehaviorStore` (`listening_behavior.preferences_pb`)**: JSON-serialized behavioral signals per track (starts, completions, early skips), artist/keyword affinity, and time-of-day genre histogram (`Morning`, `Afternoon`, `Evening`, `Late Night`); resettable on demand alongside Room `playCount` / `lastPlayedEpochMs` and auto-generated smart mixes via *Cài đặt > Nhạc và phát lại > Đặt lại đề xuất & lịch sử nghe*.
 - **`SecureCredentialStore`**: Uses AndroidKeyStore (`AES/GCM/NoPadding`) via `SharedPreferences` (`music_player_secure_store`) to encrypt Telegram API credentials, proxy password, and YouTube session cookies.
 
 ---
@@ -403,7 +403,7 @@ Verified from source inspection and test execution:
 
 ## 16. Testing
 
-The repository includes **12 JVM / Robolectric test files** (`app/src/test/java/com/laughing/musicplayer/`, 74 tests total) and **1 instrumented test** (`app/src/androidTest/`):
+The repository includes **13 JVM / Robolectric test files** (`app/src/test/java/com/laughing/musicplayer/`, 81 tests total) and **1 instrumented test** (`app/src/androidTest/`):
 
 | Test File | Verified Coverage |
 | :--- | :--- |
@@ -418,6 +418,7 @@ The repository includes **12 JVM / Robolectric test files** (`app/src/test/java/
 | `PerformanceAuditRobolectricTest.kt` | `ArtworkEffectsCache` blur/LRU caching, sleep timer & seek progress sync, bulk Room queries, immediate local search filtering |
 | `PlaylistManagementUiRobolectricTest.kt` | End-to-end UI create, open detail, add track picker, rename, and delete flow in Library Playlists |
 | `UpgradeRegressionRobolectricTest.kt` | `TelegramRateLimiter` circuit-breaker & per-slot isolation, playlist CRUD/duplicate/reorder/cascade cleanup, offline file pruning vs SAF `SecurityException`, isolated EQ processors, async sanitized log export, `WidgetStateManager` artwork cache & cooldowns, Android Auto playlists/search/pagination/stream resolution, `ViewModel.onCleared()` controller persistence, progressive `tg://` extras, M4A offset rewriting, proxy 407/SOCKS5 scoping |
+| `MaintenanceScopeRobolectricTest.kt` | Landscape split `NowPlayingSheet` & queue sheet UI, compact landscape `SearchScreen` & query restoration across rotation, non-playlist YouTube Up Next activation & query rotation, Local→Telegram fallback ordering under `RepeatMode.OFF`, Settings personalization/history reset dialog & preservation of Favorites/user playlists/preferences |
 | `ExampleRobolectricTest.kt` | End-to-end navigation, Settings consolidation, `CacheManager` eviction, LRC parsing & Hangul romanization, Telegram auth UI, Room migrations `v2→v3`, `v3→v4`, `v4→v5`, `TelegramFileResolver` recovery & progressive URI resolution, timeout assertions |
 | `ExampleInstrumentedTest.kt` | Basic package context verification (`androidTest`) |
 
@@ -425,7 +426,7 @@ Run all JVM & Robolectric tests locally (no `.env` file required):
 ```bash
 gradle :app:testDebugUnitTest
 ```
-> **Verified Build & Test Status (Clean Environment Without `.env`)**: `:app:compileDebugKotlin`, `:app:compileDebugJavaWithJavac`, and `:app:assembleDebug` succeed cleanly; `:app:testDebugUnitTest` executes **74 tests across all 12 suites with 74 passing (0 failures, 0 skipped)**.
+> **Verified Build & Test Status (Clean Environment Without `.env`)**: `:app:compileDebugKotlin`, `:app:compileDebugJavaWithJavac`, and `:app:assembleDebug` succeed cleanly; `:app:testDebugUnitTest` executes **81 tests across all 13 suites with 81 passing (0 failures, 0 skipped)**.
 
 ---
 
