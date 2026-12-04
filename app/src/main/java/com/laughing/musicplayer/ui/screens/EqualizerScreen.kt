@@ -49,6 +49,9 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.laughing.musicplayer.core.model.EqPreset
 import com.laughing.musicplayer.ui.components.AppleCard
+import com.laughing.musicplayer.ui.components.LocalMiniPlayerBottomClearance
+import com.laughing.musicplayer.ui.components.appleFilterChipBorder
+import com.laughing.musicplayer.ui.components.appleFilterChipColors
 import com.laughing.musicplayer.ui.theme.LocalMusicPlayerColors
 import com.laughing.musicplayer.ui.viewmodel.MusicPlayerViewModel
 import kotlin.math.roundToInt
@@ -65,11 +68,13 @@ fun EqualizerScreen(
     val eq = prefs.eqState
     val playback by viewModel.playbackState.collectAsStateWithLifecycle()
 
+    val bottomClearance = LocalMiniPlayerBottomClearance.current
+
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
             .testTag("equalizer_screen"),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 140.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = bottomClearance),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         item {
@@ -167,15 +172,13 @@ fun EqualizerScreen(
                 )
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(EqPreset.entries) { preset ->
+                        val selected = eq.preset == preset
                         FilterChip(
-                            selected = eq.preset == preset,
+                            selected = selected,
                             onClick = { viewModel.selectEqPreset(preset) },
                             label = { Text(preset.displayNameVi) },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = colors.accent,
-                                selectedLabelColor = Color.White,
-                                labelColor = colors.textPrimary
-                            ),
+                            colors = appleFilterChipColors(),
+                            border = appleFilterChipBorder(selected),
                             modifier = Modifier.testTag("eq_preset_${preset.name.lowercase()}")
                         )
                     }

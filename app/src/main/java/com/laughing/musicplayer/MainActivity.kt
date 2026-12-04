@@ -23,12 +23,17 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.PlayCircle
@@ -36,6 +41,7 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarDefaults
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.NavigationRail
@@ -46,8 +52,10 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -58,6 +66,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModelProvider
@@ -71,12 +81,14 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
 import com.laughing.musicplayer.core.model.TelegramChatType
+import com.laughing.musicplayer.core.model.ThemeMode
 import com.laughing.musicplayer.core.model.UnifiedSearchTab
 import com.laughing.musicplayer.data.youtube.YouTubeCollectionResult
 import com.laughing.musicplayer.data.youtube.YouTubeSearchTab
 import com.laughing.musicplayer.ui.components.AppleMusicSurfaceBackground
 import com.laughing.musicplayer.ui.components.FirstLaunchPermissionsDialog
 import com.laughing.musicplayer.ui.components.FloatingMiniPlayer
+import com.laughing.musicplayer.ui.components.LocalMiniPlayerBottomClearance
 import com.laughing.musicplayer.ui.screens.ActivityLogsScreen
 import com.laughing.musicplayer.ui.screens.CarModeScreen
 import com.laughing.musicplayer.ui.screens.DownloadsManagerScreen
@@ -220,12 +232,43 @@ fun MusicPlayerRoot(viewModel: MusicPlayerViewModel) {
         ) {
             BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                     val useNavRail = maxWidth >= 600.dp && !isCarMode
+                    val density = LocalDensity.current
+                    val isMiniPlayerVisible = playback.currentTrack != null && !showNowPlaying && !isCarMode
+                    var miniPlayerOverlayHeightPx by remember { mutableIntStateOf(0) }
+                    val navBarBottomInsetDp = if (useNavRail && !isCarMode) {
+                        with(density) { WindowInsets.navigationBars.getBottom(density).toDp() }
+                    } else {
+                        0.dp
+                    }
+                    val measuredMiniOverlayDp = with(density) { miniPlayerOverlayHeightPx.toDp() }
+                    val miniPlayerBottomClearance = if (isMiniPlayerVisible) {
+                        val effectiveOverlayDp = if (miniPlayerOverlayHeightPx > 0) {
+                            measuredMiniOverlayDp
+                        } else {
+                            84.dp + navBarBottomInsetDp
+                        }
+                        effectiveOverlayDp + 14.dp
+                    } else {
+                        navBarBottomInsetDp + 16.dp
+                    }
+
+                    val unselectedNavContentColor = if (colors.themeMode == ThemeMode.LIQUID_GLASS) {
+                        Color(0xFFD6D6DE)
+                    } else {
+                        colors.textSecondary
+                    }
+                    val selectedNavLabelColor = if (colors.isDark) Color.White else colors.accent
 
                     Row(modifier = Modifier.fillMaxSize()) {
                         if (useNavRail) {
                             NavigationRail(
                                 containerColor = colors.navBarSurface,
-                                modifier = Modifier.statusBarsPadding()
+                                windowInsets = WindowInsets(0, 0, 0, 0),
+                                modifier = Modifier.windowInsetsPadding(
+                                    WindowInsets.safeDrawing.only(
+                                        WindowInsetsSides.Vertical + WindowInsetsSides.Start
+                                    )
+                                )
                             ) {
                                 primaryTabs.forEach { tab ->
                                     val selected = when (tab.route) {
@@ -253,13 +296,13 @@ fun MusicPlayerRoot(viewModel: MusicPlayerViewModel) {
                                                 modifier = Modifier.scale(iconScale)
                                             )
                                         },
-                                        label = { Text(tab.label) },
+                                        label = { Text(tab.label, maxLines = 1) },
                                         colors = NavigationRailItemDefaults.colors(
-                                            selectedIconColor = colors.accent,
-                                            selectedTextColor = colors.accent,
-                                            unselectedIconColor = colors.textSecondary,
-                                            unselectedTextColor = colors.textSecondary,
-                                            indicatorColor = colors.accent.copy(alpha = 0.14f)
+                                            selectedIconColor = Color.White,
+                                            selectedTextColor = selectedNavLabelColor,
+                                            unselectedIconColor = unselectedNavContentColor,
+                                            unselectedTextColor = unselectedNavContentColor,
+                                            indicatorColor = colors.accent
                                         ),
                                         modifier = Modifier.testTag(tab.testTag)
                                     )
@@ -272,97 +315,73 @@ fun MusicPlayerRoot(viewModel: MusicPlayerViewModel) {
                             containerColor = Color.Transparent,
                             contentWindowInsets = WindowInsets(0, 0, 0, 0),
                             bottomBar = {
-                                if (!isCarMode) {
-                                    Column(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .navigationBarsPadding(),
-                                        horizontalAlignment = Alignment.CenterHorizontally
+                                if (!isCarMode && !useNavRail) {
+                                    NavigationBar(
+                                        containerColor = colors.navBarSurface,
+                                        tonalElevation = 0.dp,
+                                        windowInsets = NavigationBarDefaults.windowInsets
                                     ) {
-                                        AnimatedVisibility(
-                                            visible = playback.currentTrack != null && !showNowPlaying,
-                                            enter = if (reducedMotion) {
-                                                EnterTransition.None
-                                            } else {
-                                                fadeIn(AppleMotion.navSpec(false)) +
-                                                    slideInVertically(AppleMotion.navSpec(false)) { it / 2 }
-                                            },
-                                            exit = if (reducedMotion) {
-                                                ExitTransition.None
-                                            } else {
-                                                fadeOut(AppleMotion.navSpec(false)) +
-                                                    slideOutVertically(AppleMotion.navSpec(false)) { it / 2 }
+                                        primaryTabs.forEach { tab ->
+                                            val selected = when (tab.route) {
+                                                is ListenNowRoute -> currentDestination?.hasRoute<ListenNowRoute>() == true
+                                                is LibraryRoute -> currentDestination?.hasRoute<LibraryRoute>() == true
+                                                is SearchRoute -> currentDestination?.hasRoute<SearchRoute>() == true
+                                                is SettingsRoute -> currentDestination?.hasRoute<SettingsRoute>() == true
+                                                else -> false
                                             }
-                                        ) {
-                                            val currentTrack = playback.currentTrack
-                                            MiniPlayerProgressHost(
-                                                viewModel = viewModel,
-                                                track = currentTrack,
-                                                isPlaying = playback.isPlaying,
-                                                isBuffering = playback.isBuffering,
-                                                fallbackDurationMs = playback.durationMs,
-                                                onTap = { showNowPlaying = true },
-                                                artworkModifier = Modifier,
-                                                modifier = Modifier
-                                                    .widthIn(max = 680.dp)
-                                                    .padding(bottom = if (useNavRail) 12.dp else 8.dp)
+                                            val iconScale by animateFloatAsState(
+                                                targetValue = if (selected && !reducedMotion) 1.08f else 1.0f,
+                                                animationSpec = tween(
+                                                    durationMillis = if (reducedMotion) 0 else AppleMotion.ICON_DURATION_MS,
+                                                    easing = AppleMotion.EaseOut
+                                                ),
+                                                label = "nav_icon_scale"
                                             )
-                                        }
-
-                                        if (!useNavRail) {
-                                            NavigationBar(
-                                                containerColor = colors.navBarSurface,
-                                                tonalElevation = 0.dp
-                                            ) {
-                                                primaryTabs.forEach { tab ->
-                                                    val selected = when (tab.route) {
-                                                        is ListenNowRoute -> currentDestination?.hasRoute<ListenNowRoute>() == true
-                                                        is LibraryRoute -> currentDestination?.hasRoute<LibraryRoute>() == true
-                                                        is SearchRoute -> currentDestination?.hasRoute<SearchRoute>() == true
-                                                        is SettingsRoute -> currentDestination?.hasRoute<SettingsRoute>() == true
-                                                        else -> false
-                                                    }
-                                                    val iconScale by animateFloatAsState(
-                                                        targetValue = if (selected && !reducedMotion) 1.08f else 1.0f,
-                                                        animationSpec = tween(
-                                                            durationMillis = if (reducedMotion) 0 else AppleMotion.ICON_DURATION_MS,
-                                                            easing = AppleMotion.EaseOut
-                                                        ),
-                                                        label = "nav_icon_scale"
+                                            NavigationBarItem(
+                                                selected = selected,
+                                                onClick = { navigateTopTab(tab.route) },
+                                                icon = {
+                                                    Icon(
+                                                        tab.icon,
+                                                        contentDescription = tab.label,
+                                                        modifier = Modifier.scale(iconScale)
                                                     )
-                                                    NavigationBarItem(
-                                                        selected = selected,
-                                                        onClick = { navigateTopTab(tab.route) },
-                                                        icon = {
-                                                            Icon(
-                                                                tab.icon,
-                                                                contentDescription = tab.label,
-                                                                modifier = Modifier.scale(iconScale)
-                                                            )
-                                                        },
-                                                        label = { Text(tab.label, maxLines = 1) },
-                                                        colors = NavigationBarItemDefaults.colors(
-                                                            selectedIconColor = colors.accent,
-                                                            selectedTextColor = colors.accent,
-                                                            unselectedIconColor = colors.textSecondary,
-                                                            unselectedTextColor = colors.textSecondary,
-                                                            indicatorColor = colors.accent.copy(alpha = 0.14f)
-                                                        ),
-                                                        modifier = Modifier.testTag(tab.testTag)
-                                                    )
-                                                }
-                                            }
+                                                },
+                                                label = { Text(tab.label, maxLines = 1) },
+                                                colors = NavigationBarItemDefaults.colors(
+                                                    selectedIconColor = Color.White,
+                                                    selectedTextColor = selectedNavLabelColor,
+                                                    unselectedIconColor = unselectedNavContentColor,
+                                                    unselectedTextColor = unselectedNavContentColor,
+                                                    indicatorColor = colors.accent
+                                                ),
+                                                modifier = Modifier.testTag(tab.testTag)
+                                            )
                                         }
                                     }
                                 }
                             }
                         ) { innerPadding ->
+                            val contentSafeSides = if (useNavRail) {
+                                WindowInsetsSides.Top + WindowInsetsSides.End
+                            } else {
+                                WindowInsetsSides.Top + WindowInsetsSides.Horizontal
+                            }
                             Box(
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .then(if (!isCarMode) Modifier.statusBarsPadding() else Modifier)
                                     .padding(innerPadding)
+                                    .then(
+                                        if (!isCarMode) {
+                                            Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(contentSafeSides))
+                                        } else {
+                                            Modifier
+                                        }
+                                    )
                             ) {
+                                CompositionLocalProvider(
+                                    LocalMiniPlayerBottomClearance provides miniPlayerBottomClearance
+                                ) {
                                 NavHost(
                                     navController = navController,
                                     startDestination = ListenNowRoute,
@@ -550,6 +569,47 @@ fun MusicPlayerRoot(viewModel: MusicPlayerViewModel) {
                                     )
                                 }
                             }
+                                }
+
+                                // Floating Mini Player anchored cleanly within the content pane (right of NavigationRail)
+                                androidx.compose.animation.AnimatedVisibility(
+                                    visible = isMiniPlayerVisible,
+                                    modifier = Modifier
+                                        .align(Alignment.BottomCenter)
+                                        .fillMaxWidth(),
+                                    enter = if (reducedMotion) {
+                                        EnterTransition.None
+                                    } else {
+                                        fadeIn(AppleMotion.navSpec(false)) +
+                                            slideInVertically(AppleMotion.navSpec(false)) { it / 2 }
+                                    },
+                                    exit = if (reducedMotion) {
+                                        ExitTransition.None
+                                    } else {
+                                        fadeOut(AppleMotion.navSpec(false)) +
+                                            slideOutVertically(AppleMotion.navSpec(false)) { it / 2 }
+                                    }
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .onSizeChanged { miniPlayerOverlayHeightPx = it.height }
+                                            .then(if (useNavRail) Modifier.navigationBarsPadding() else Modifier)
+                                            .padding(bottom = if (useNavRail) 10.dp else 8.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        MiniPlayerProgressHost(
+                                            viewModel = viewModel,
+                                            track = playback.currentTrack,
+                                            isPlaying = playback.isPlaying,
+                                            isBuffering = playback.isBuffering,
+                                            fallbackDurationMs = playback.durationMs,
+                                            onTap = { showNowPlaying = true },
+                                            artworkModifier = Modifier,
+                                            modifier = Modifier.widthIn(max = 680.dp)
+                                        )
+                                    }
+                                }
                         }
                     }
                 }

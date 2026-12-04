@@ -8,6 +8,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -18,6 +19,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -68,7 +70,11 @@ import com.laughing.musicplayer.data.youtube.YouTubeSearchTab
 import com.laughing.musicplayer.ui.components.AddToPlaylistDialog
 import com.laughing.musicplayer.ui.components.AppleCard
 import com.laughing.musicplayer.ui.components.ArtworkImage
+import com.laughing.musicplayer.ui.components.LocalMiniPlayerBottomClearance
 import com.laughing.musicplayer.ui.components.TrackRowItem
+import com.laughing.musicplayer.ui.components.appleFilterChipBorder
+import com.laughing.musicplayer.ui.components.appleFilterChipColors
+import com.laughing.musicplayer.ui.components.appleOutlinedTextFieldColors
 import com.laughing.musicplayer.ui.theme.LocalMusicPlayerColors
 import com.laughing.musicplayer.ui.viewmodel.MusicPlayerViewModel
 
@@ -121,208 +127,227 @@ fun SearchScreen(
         }
     }
 
-    Column(
+    val bottomClearance = LocalMiniPlayerBottomClearance.current
+
+    val searchInputField: @Composable (Modifier) -> Unit = { inputModifier ->
+        OutlinedTextField(
+            value = textFieldValue,
+            onValueChange = { textFieldValue = it },
+            modifier = inputModifier.testTag("search_input"),
+            placeholder = {
+                Text(
+                    when (searchState.activeTab) {
+                        UnifiedSearchTab.ALL -> "Tìm bài hát, remix, cover, Telegram & YouTube..."
+                        UnifiedSearchTab.OFFLINE -> "Tìm bài hát, nghệ sĩ, tên tệp Offline (không dấu)..."
+                        UnifiedSearchTab.TELEGRAM -> "Tìm nhạc, chủ đề Forum, kênh Telegram..."
+                        UnifiedSearchTab.YOUTUBE_MUSIC -> "Tìm nhạc, remix, cover, live, lofi trên YouTube..."
+                    },
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            },
+            leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+            trailingIcon = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (textFieldValue.text.isNotEmpty()) {
+                        IconButton(
+                            onClick = {
+                                textFieldValue = TextFieldValue("")
+                                viewModel.updateSearchQuery("")
+                            },
+                            modifier = Modifier.testTag("search_clear_btn")
+                        ) {
+                            Icon(Icons.Filled.Clear, contentDescription = "Xóa")
+                        }
+                    }
+                    IconButton(
+                        onClick = {
+                            try {
+                                voiceSearchLauncher.launch(buildVoiceSearchIntent())
+                            } catch (_: ActivityNotFoundException) {
+                                viewModel.postToast("Thiết bị không hỗ trợ nhập giọng nói")
+                            } catch (_: SecurityException) {
+                                viewModel.postToast("Thiết bị không hỗ trợ nhập giọng nói")
+                            }
+                        },
+                        modifier = Modifier.testTag("search_voice_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Mic,
+                            contentDescription = "Tìm kiếm bằng giọng nói",
+                            tint = colors.accent
+                        )
+                    }
+                }
+            },
+            singleLine = true,
+            shape = RoundedCornerShape(18.dp),
+            colors = appleOutlinedTextFieldColors(),
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+            keyboardActions = KeyboardActions(onSearch = {
+                viewModel.updateSearchQuery(textFieldValue.text)
+                viewModel.submitUnifiedSearch()
+            })
+        )
+    }
+
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .testTag("search_screen")
     ) {
-        Column(
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+        val isLandscape = maxWidth >= 600.dp
+
+        Column(modifier = Modifier.fillMaxSize()) {
+            Column(
+                modifier = Modifier.padding(
+                    horizontal = 16.dp,
+                    vertical = if (isLandscape) 6.dp else 10.dp
+                ),
+                verticalArrangement = Arrangement.spacedBy(if (isLandscape) 8.dp else 12.dp)
             ) {
-                Text(
-                    text = if (showExploreFeed) "Khám phá" else "Tìm kiếm",
-                    style = MaterialTheme.typography.displayLarge,
-                    color = colors.textPrimary
-                )
-                if (showExploreFeed) {
-                    IconButton(
-                        onClick = { viewModel.loadYouTubeExploreIfNeeded(forceRefresh = true) },
-                        enabled = !exploreState.isLoading,
-                        modifier = Modifier
-                            .size(48.dp)
-                            .testTag("explore_refresh_btn")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Refresh,
-                            contentDescription = "Làm mới Khám phá",
-                            tint = colors.textSecondary
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = if (showExploreFeed) "Khám phá" else "Tìm kiếm",
+                        style = if (isLandscape) MaterialTheme.typography.headlineLarge else MaterialTheme.typography.displayLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = colors.textPrimary,
+                        maxLines = 1
+                    )
+                    if (isLandscape) {
+                        searchInputField(
+                            Modifier
+                                .weight(1f)
+                                .widthIn(max = 520.dp)
+                        )
+                    } else {
+                        Spacer(modifier = Modifier.weight(1f))
+                    }
+                    if (showExploreFeed) {
+                        IconButton(
+                            onClick = { viewModel.loadYouTubeExploreIfNeeded(forceRefresh = true) },
+                            enabled = !exploreState.isLoading,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("explore_refresh_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Refresh,
+                                contentDescription = "Làm mới Khám phá",
+                                tint = colors.textSecondary
+                            )
+                        }
+                    }
+                }
+
+                // Unified Search Tabs: [Tất cả] | [Thư viện Offline] | [Telegram] | [YouTube Music]
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.testTag("unified_search_tabs")
+                ) {
+                    items(UnifiedSearchTab.entries) { tab ->
+                        val selected = searchState.activeTab == tab
+                        FilterChip(
+                            selected = selected,
+                            onClick = { viewModel.selectSearchTab(tab) },
+                            label = {
+                                val countSuffix = when (tab) {
+                                    UnifiedSearchTab.OFFLINE -> " (${searchState.offlineResults.size})"
+                                    UnifiedSearchTab.TELEGRAM -> " (${searchState.telegramResults.size})"
+                                    UnifiedSearchTab.YOUTUBE_MUSIC -> if (searchState.youtubeTracks.isNotEmpty() && !isQueryBlank) " (${searchState.youtubeTracks.size})" else ""
+                                    UnifiedSearchTab.ALL -> ""
+                                }
+                                Text("${tab.labelVi}$countSuffix")
+                            },
+                            colors = appleFilterChipColors(),
+                            border = appleFilterChipBorder(selected),
+                            modifier = Modifier.testTag("search_tab_${tab.name.lowercase()}")
                         )
                     }
                 }
-            }
 
-            // Unified Search Tabs: [Tất cả] | [Thư viện Offline] | [Telegram] | [YouTube Music]
-            LazyRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.testTag("unified_search_tabs")
-            ) {
-                items(UnifiedSearchTab.entries) { tab ->
-                    val selected = searchState.activeTab == tab
-                    FilterChip(
-                        selected = selected,
-                        onClick = { viewModel.selectSearchTab(tab) },
-                        label = {
-                            val countSuffix = when (tab) {
-                                UnifiedSearchTab.OFFLINE -> " (${searchState.offlineResults.size})"
-                                UnifiedSearchTab.TELEGRAM -> " (${searchState.telegramResults.size})"
-                                UnifiedSearchTab.YOUTUBE_MUSIC -> if (searchState.youtubeTracks.isNotEmpty() && !isQueryBlank) " (${searchState.youtubeTracks.size})" else ""
-                                UnifiedSearchTab.ALL -> ""
-                            }
-                            Text("${tab.labelVi}$countSuffix")
-                        },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = colors.accent,
-                            selectedLabelColor = Color.White,
-                            labelColor = colors.textPrimary
-                        ),
-                        modifier = Modifier.testTag("search_tab_${tab.name.lowercase()}")
-                    )
+                if (!isLandscape) {
+                    searchInputField(Modifier.fillMaxWidth())
                 }
-            }
 
-            OutlinedTextField(
-                value = textFieldValue,
-                onValueChange = { textFieldValue = it },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("search_input"),
-                placeholder = {
-                    Text(
-                        when (searchState.activeTab) {
-                            UnifiedSearchTab.ALL -> "Tìm bài hát, remix, cover, Telegram & YouTube..."
-                            UnifiedSearchTab.OFFLINE -> "Tìm bài hát, nghệ sĩ, tên tệp Offline (không dấu)..."
-                            UnifiedSearchTab.TELEGRAM -> "Tìm nhạc, chủ đề Forum, kênh Telegram..."
-                            UnifiedSearchTab.YOUTUBE_MUSIC -> "Tìm nhạc, remix, cover, live, lofi trên YouTube..."
-                        }
-                    )
-                },
-                leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
-                trailingIcon = {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        if (textFieldValue.text.isNotEmpty()) {
-                            IconButton(
-                                onClick = {
-                                    textFieldValue = TextFieldValue("")
-                                    viewModel.updateSearchQuery("")
-                                },
-                                modifier = Modifier.testTag("search_clear_btn")
-                            ) {
-                                Icon(Icons.Filled.Clear, contentDescription = "Xóa")
-                            }
-                        }
-                        IconButton(
-                            onClick = {
-                                try {
-                                    voiceSearchLauncher.launch(buildVoiceSearchIntent())
-                                } catch (_: ActivityNotFoundException) {
-                                    viewModel.postToast("Thiết bị không hỗ trợ nhập giọng nói")
-                                } catch (_: SecurityException) {
-                                    viewModel.postToast("Thiết bị không hỗ trợ nhập giọng nói")
-                                }
-                            },
-                            modifier = Modifier.testTag("search_voice_btn")
+                if (searchState.activeTab == UnifiedSearchTab.YOUTUBE_MUSIC) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        LazyRow(
+                            modifier = Modifier.weight(1f),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Mic,
-                                contentDescription = "Tìm kiếm bằng giọng nói",
-                                tint = colors.accent
-                            )
-                        }
-                    }
-                },
-                singleLine = true,
-                shape = RoundedCornerShape(18.dp),
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                keyboardActions = KeyboardActions(onSearch = {
-                    viewModel.updateSearchQuery(textFieldValue.text)
-                    viewModel.submitUnifiedSearch()
-                })
-            )
-
-            if (searchState.activeTab == UnifiedSearchTab.YOUTUBE_MUSIC) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    LazyRow(
-                        modifier = Modifier.weight(1f),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        items(YouTubeSearchTab.entries) { subTab ->
-                            FilterChip(
-                                selected = searchState.youtubeSubTab == subTab,
-                                onClick = { viewModel.selectSearchYouTubeSubTab(subTab) },
-                                label = { Text(subTab.labelVi) },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = colors.accent,
-                                    selectedLabelColor = Color.White
+                            items(YouTubeSearchTab.entries) { subTab ->
+                                val selectedSub = searchState.youtubeSubTab == subTab
+                                FilterChip(
+                                    selected = selectedSub,
+                                    onClick = { viewModel.selectSearchYouTubeSubTab(subTab) },
+                                    label = { Text(subTab.labelVi) },
+                                    colors = appleFilterChipColors(),
+                                    border = appleFilterChipBorder(selectedSub)
                                 )
-                            )
+                            }
                         }
-                    }
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Button(
-                        onClick = {
-                            viewModel.updateSearchQuery(textFieldValue.text)
-                            viewModel.submitUnifiedSearch()
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = colors.accent),
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.testTag("yt_search_submit")
-                    ) {
-                        Text("Tìm")
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Button(
+                            onClick = {
+                                viewModel.updateSearchQuery(textFieldValue.text)
+                                viewModel.submitUnifiedSearch()
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = colors.accent),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.testTag("yt_search_submit")
+                        ) {
+                            Text("Tìm", maxLines = 1, softWrap = false)
+                        }
                     }
                 }
             }
-        }
 
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .testTag(if (showExploreFeed) "explore_feed_list" else "search_results_list"),
-            contentPadding = PaddingValues(top = 4.dp, bottom = 160.dp),
-            verticalArrangement = Arrangement.spacedBy(0.dp)
-        ) {
-            if (showExploreFeed) {
-                item(key = "explore_moods_header") {
-                    ExploreSectionHeader(
-                        title = "Tâm trạng & Thể loại",
-                        actionLabel = if (exploreState.selectedMood != null) "Tất cả" else null,
-                        onAction = if (exploreState.selectedMood != null) {
-                            { viewModel.selectExploreMood(null) }
-                        } else null
-                    )
-                }
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .testTag(if (showExploreFeed) "explore_feed_list" else "search_results_list"),
+                contentPadding = PaddingValues(top = 4.dp, bottom = bottomClearance),
+                verticalArrangement = Arrangement.spacedBy(0.dp)
+            ) {
+                if (showExploreFeed) {
+                    item(key = "explore_moods_header") {
+                        ExploreSectionHeader(
+                            title = "Tâm trạng & Thể loại",
+                            actionLabel = if (exploreState.selectedMood != null) "Tất cả" else null,
+                            onAction = if (exploreState.selectedMood != null) {
+                                { viewModel.selectExploreMood(null) }
+                            } else null
+                        )
+                    }
 
-                item(key = "explore_moods_chips") {
-                    LazyRow(
-                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.testTag("explore_moods_row")
-                    ) {
-                        items(YouTubeExploreMood.entries) { mood ->
-                            val selected = exploreState.selectedMood == mood
-                            FilterChip(
-                                selected = selected,
-                                onClick = { viewModel.selectExploreMood(mood) },
-                                label = { Text(mood.labelVi) },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = colors.accent,
-                                    selectedLabelColor = Color.White,
-                                    labelColor = colors.textPrimary
-                                ),
-                                modifier = Modifier.testTag("explore_mood_${mood.name.lowercase()}")
-                            )
+                    item(key = "explore_moods_chips") {
+                        LazyRow(
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.testTag("explore_moods_row")
+                        ) {
+                            items(YouTubeExploreMood.entries) { mood ->
+                                val selected = exploreState.selectedMood == mood
+                                FilterChip(
+                                    selected = selected,
+                                    onClick = { viewModel.selectExploreMood(mood) },
+                                    label = { Text(mood.labelVi) },
+                                    colors = appleFilterChipColors(),
+                                    border = appleFilterChipBorder(selected),
+                                    modifier = Modifier.testTag("explore_mood_${mood.name.lowercase()}")
+                                )
+                            }
                         }
                     }
-                }
 
                 val selectedMood = exploreState.selectedMood
                 if (selectedMood != null) {
@@ -606,6 +631,7 @@ fun SearchScreen(
                     }
                 }
             }
+        }
         }
     }
 }

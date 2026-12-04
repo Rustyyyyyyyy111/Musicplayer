@@ -12,6 +12,7 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -23,6 +24,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -105,8 +107,12 @@ import com.laughing.musicplayer.ui.components.AppleAlertDialog
 import com.laughing.musicplayer.ui.components.AppleCard
 import com.laughing.musicplayer.ui.components.AppleMusicSegmentedSwitcher
 import com.laughing.musicplayer.ui.components.ArtworkImage
+import com.laughing.musicplayer.ui.components.LocalMiniPlayerBottomClearance
 import com.laughing.musicplayer.ui.components.OfflineScanProgressBanner
 import com.laughing.musicplayer.ui.components.TrackRowItem
+import com.laughing.musicplayer.ui.components.appleFilterChipBorder
+import com.laughing.musicplayer.ui.components.appleFilterChipColors
+import com.laughing.musicplayer.ui.components.appleOutlinedTextFieldColors
 import com.laughing.musicplayer.ui.components.rememberLocalMusicScannerLauncher
 import com.laughing.musicplayer.ui.theme.LocalMusicPlayerColors
 import com.laughing.musicplayer.ui.viewmodel.MusicPlayerViewModel
@@ -303,160 +309,192 @@ fun LibraryScreen(
         allTracks.filter { it.genre == genre }
     }
 
-    Column(
+    val bottomClearance = LocalMiniPlayerBottomClearance.current
+
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .testTag("library_screen")
     ) {
-        Column(
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "Thư viện",
-                    style = MaterialTheme.typography.displayLarge,
-                    color = colors.textPrimary
-                )
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    IconButton(
-                        onClick = {
-                            if (isLocalSearchVisible) {
-                                localSearchValue = TextFieldValue("")
-                                isLocalSearchVisible = false
-                            } else {
-                                isLocalSearchVisible = true
-                            }
-                        },
-                        modifier = Modifier
-                            .size(48.dp)
-                            .testTag("library_search_btn")
-                    ) {
-                        Icon(
-                            imageVector = if (isLocalSearchVisible) Icons.Filled.Clear else Icons.Filled.Search,
-                            contentDescription = if (isLocalSearchVisible) "Đóng tìm kiếm thư viện" else "Tìm trong thư viện",
-                            tint = if (isLocalSearchVisible) colors.accent else colors.textPrimary
-                        )
-                    }
-                    when (selectedSource) {
-                        MusicSource.TELEGRAM -> Unit
-                        MusicSource.YOUTUBE_MUSIC -> {
-                            Button(
-                                onClick = onOpenSearch,
-                                colors = ButtonDefaults.buttonColors(containerColor = colors.accent),
-                                shape = RoundedCornerShape(16.dp)
-                            ) {
-                                Text("Tìm YouTube")
-                            }
-                        }
-                        MusicSource.OFFLINE -> {
-                            Button(
-                                onClick = openScannerSheet,
-                                enabled = !offlineScanState.isScanning,
-                                colors = ButtonDefaults.buttonColors(containerColor = colors.accent),
-                                shape = RoundedCornerShape(16.dp),
-                                modifier = Modifier.testTag("offline_header_scan_btn")
-                            ) {
-                                Icon(Icons.Filled.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text(if (offlineScanState.isScanning) "Đang quét" else "Quét nhạc")
-                            }
-                        }
-                    }
-                }
-            }
+        val isLandscape = maxWidth >= 600.dp
 
-            AnimatedVisibility(
-                visible = isLocalSearchVisible,
-                enter = expandVertically() + fadeIn(),
-                exit = shrinkVertically() + fadeOut()
+        Column(modifier = Modifier.fillMaxSize()) {
+            Column(
+                modifier = Modifier.padding(
+                    horizontal = 16.dp,
+                    vertical = if (isLandscape) 6.dp else 10.dp
+                ),
+                verticalArrangement = Arrangement.spacedBy(if (isLandscape) 8.dp else 12.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    OutlinedTextField(
-                        value = localSearchValue,
-                        onValueChange = { localSearchValue = it },
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("library_search_input"),
-                        placeholder = { Text("Tìm trong thư viện...") },
-                        leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
-                        trailingIcon = {
-                            if (localSearchValue.text.isNotEmpty()) {
-                                IconButton(
-                                    onClick = { localSearchValue = TextFieldValue("") },
-                                    modifier = Modifier.testTag("library_search_clear")
+                    Text(
+                        text = "Thư viện",
+                        style = if (isLandscape) MaterialTheme.typography.headlineLarge else MaterialTheme.typography.displayLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = colors.textPrimary,
+                        maxLines = 1
+                    )
+                    if (isLandscape && !isFilteringLocally) {
+                        AppleMusicSegmentedSwitcher(
+                            selectedSource = selectedSource,
+                            onSelect = {
+                                selectedArtistGroup = null
+                                selectedGenre = null
+                                selectedAlbumName = null
+                                selectedSmartPlaylist = null
+                                selectedPlaylistId = null
+                                viewModel.selectLibrarySource(it)
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .widthIn(max = 460.dp)
+                        )
+                    } else {
+                        Spacer(modifier = Modifier.weight(1f))
+                    }
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        IconButton(
+                            onClick = {
+                                if (isLocalSearchVisible) {
+                                    localSearchValue = TextFieldValue("")
+                                    isLocalSearchVisible = false
+                                } else {
+                                    isLocalSearchVisible = true
+                                }
+                            },
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("library_search_btn")
+                        ) {
+                            Icon(
+                                imageVector = if (isLocalSearchVisible) Icons.Filled.Clear else Icons.Filled.Search,
+                                contentDescription = if (isLocalSearchVisible) "Đóng tìm kiếm thư viện" else "Tìm trong thư viện",
+                                tint = if (isLocalSearchVisible) colors.accent else colors.textPrimary
+                            )
+                        }
+                        when (selectedSource) {
+                            MusicSource.TELEGRAM -> Unit
+                            MusicSource.YOUTUBE_MUSIC -> {
+                                Button(
+                                    onClick = onOpenSearch,
+                                    colors = ButtonDefaults.buttonColors(containerColor = colors.accent),
+                                    shape = RoundedCornerShape(16.dp)
                                 ) {
-                                    Icon(Icons.Filled.Clear, contentDescription = "Xóa từ khóa")
+                                    Text("Tìm YouTube", maxLines = 1, softWrap = false)
                                 }
                             }
-                        },
-                        singleLine = true,
-                        shape = RoundedCornerShape(16.dp),
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search)
-                    )
-                    TextButton(
-                        onClick = {
-                            localSearchValue = TextFieldValue("")
-                            isLocalSearchVisible = false
-                        },
-                        modifier = Modifier.testTag("library_search_cancel")
-                    ) {
-                        Text("Hủy", color = colors.accent)
+                            MusicSource.OFFLINE -> {
+                                Button(
+                                    onClick = openScannerSheet,
+                                    enabled = !offlineScanState.isScanning,
+                                    colors = ButtonDefaults.buttonColors(containerColor = colors.accent),
+                                    shape = RoundedCornerShape(16.dp),
+                                    modifier = Modifier.testTag("offline_header_scan_btn")
+                                ) {
+                                    Icon(Icons.Filled.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        if (offlineScanState.isScanning) "Đang quét" else "Quét nhạc",
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
-            }
 
-            if (!isFilteringLocally) {
-                // Segmented Source Switcher: [ Telegram | YouTube Music | Offline ]
-                AppleMusicSegmentedSwitcher(
-                    selectedSource = selectedSource,
-                    onSelect = {
-                        selectedArtistGroup = null
-                        selectedGenre = null
-                        selectedAlbumName = null
-                        selectedSmartPlaylist = null
-                        selectedPlaylistId = null
-                        viewModel.selectLibrarySource(it)
-                    }
-                )
-
-                // Category Pills
-                LazyRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.testTag("library_category_row")
+                AnimatedVisibility(
+                    visible = isLocalSearchVisible,
+                    enter = expandVertically() + fadeIn(),
+                    exit = shrinkVertically() + fadeOut()
                 ) {
-                    items(LibraryTabOption.entries) { cat ->
-                        val selected = cat == activeCategory
-                        FilterChip(
-                            selected = selected,
-                            onClick = { setActiveCategory(cat) },
-                            label = { Text(cat.labelVi) },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = colors.accent,
-                                selectedLabelColor = Color.White,
-                                labelColor = colors.textPrimary
-                            ),
-                            modifier = Modifier.testTag("lib_cat_${cat.name.lowercase()}")
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = localSearchValue,
+                            onValueChange = { localSearchValue = it },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("library_search_input"),
+                            placeholder = { Text("Tìm trong thư viện...") },
+                            leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                            trailingIcon = {
+                                if (localSearchValue.text.isNotEmpty()) {
+                                    IconButton(
+                                        onClick = { localSearchValue = TextFieldValue("") },
+                                        modifier = Modifier.testTag("library_search_clear")
+                                    ) {
+                                        Icon(Icons.Filled.Clear, contentDescription = "Xóa từ khóa")
+                                    }
+                                }
+                            },
+                            singleLine = true,
+                            shape = RoundedCornerShape(16.dp),
+                            colors = appleOutlinedTextFieldColors(),
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search)
+                        )
+                        TextButton(
+                            onClick = {
+                                localSearchValue = TextFieldValue("")
+                                isLocalSearchVisible = false
+                            },
+                            modifier = Modifier.testTag("library_search_cancel")
+                        ) {
+                            Text("Hủy", color = colors.accent)
+                        }
+                    }
+                }
+
+                if (!isFilteringLocally) {
+                    if (!isLandscape) {
+                        // Segmented Source Switcher: [ Telegram | YouTube Music | Offline ]
+                        AppleMusicSegmentedSwitcher(
+                            selectedSource = selectedSource,
+                            onSelect = {
+                                selectedArtistGroup = null
+                                selectedGenre = null
+                                selectedAlbumName = null
+                                selectedSmartPlaylist = null
+                                selectedPlaylistId = null
+                                viewModel.selectLibrarySource(it)
+                            }
                         )
                     }
+
+                    // Category Pills
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.testTag("library_category_row")
+                    ) {
+                        items(LibraryTabOption.entries) { cat ->
+                            val selected = cat == activeCategory
+                            FilterChip(
+                                selected = selected,
+                                onClick = { setActiveCategory(cat) },
+                                label = { Text(cat.labelVi) },
+                                colors = appleFilterChipColors(),
+                                border = appleFilterChipBorder(selected),
+                                modifier = Modifier.testTag("lib_cat_${cat.name.lowercase()}")
+                            )
+                        }
+                    }
+                }
+
+                if (selectedSource == MusicSource.OFFLINE && offlineScanState.isScanning) {
+                    OfflineScanProgressBanner(scanState = offlineScanState)
                 }
             }
-
-            if (selectedSource == MusicSource.OFFLINE && offlineScanState.isScanning) {
-                OfflineScanProgressBanner(scanState = offlineScanState)
-            }
-        }
 
         // Drill-down header if viewing an Artist / Forum Topic / Album / Genre / Smart Playlist / User Playlist
         if (!isFilteringLocally && (selectedArtistGroup != null || selectedAlbumName != null || selectedGenre != null || selectedSmartPlaylist != null || selectedPlaylist != null)) {
@@ -529,7 +567,7 @@ fun LibraryScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .testTag("library_content_list"),
-            contentPadding = PaddingValues(top = 4.dp, bottom = 160.dp),
+            contentPadding = PaddingValues(top = 4.dp, bottom = bottomClearance),
             verticalArrangement = Arrangement.spacedBy(0.dp)
         ) {
             if (isFilteringLocally) {
@@ -1298,6 +1336,7 @@ fun LibraryScreen(
                     }
                 }
             }
+        }
         }
     }
 

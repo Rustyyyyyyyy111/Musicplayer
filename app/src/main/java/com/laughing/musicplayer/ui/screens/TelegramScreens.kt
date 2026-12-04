@@ -78,7 +78,11 @@ import com.laughing.musicplayer.data.telegram.TelegramAuthUiState
 import com.laughing.musicplayer.ui.components.AddToPlaylistDialog
 import com.laughing.musicplayer.ui.components.AppleCard
 import com.laughing.musicplayer.ui.components.ArtworkImage
+import com.laughing.musicplayer.ui.components.LocalMiniPlayerBottomClearance
 import com.laughing.musicplayer.ui.components.TrackRowItem
+import com.laughing.musicplayer.ui.components.appleFilterChipBorder
+import com.laughing.musicplayer.ui.components.appleFilterChipColors
+import com.laughing.musicplayer.ui.components.appleOutlinedTextFieldColors
 import com.laughing.musicplayer.ui.theme.LocalMusicPlayerColors
 import com.laughing.musicplayer.ui.viewmodel.MusicPlayerViewModel
 import kotlinx.coroutines.delay
@@ -114,11 +118,13 @@ fun TelegramAuthScreen(
         }
     }
 
+    val bottomClearance = LocalMiniPlayerBottomClearance.current
+
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
             .testTag("telegram_auth_screen"),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 140.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = bottomClearance),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         item {
@@ -256,14 +262,17 @@ fun TelegramAuthScreen(
                                 color = colors.textSecondary
                             )
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                val selectedVn = phoneInput.startsWith("+84")
                                 FilterChip(
-                                    selected = phoneInput.startsWith("+84"),
+                                    selected = selectedVn,
                                     onClick = {
                                         if (!phoneInput.startsWith("+84")) {
                                             phoneInput = "+84" + phoneInput.removePrefix("0")
                                         }
                                     },
-                                    label = { Text("Việt Nam (+84)") }
+                                    label = { Text("Việt Nam (+84)") },
+                                    colors = appleFilterChipColors(),
+                                    border = appleFilterChipBorder(selectedVn)
                                 )
                             }
                             OutlinedTextField(
@@ -479,14 +488,13 @@ fun TelegramAuthScreen(
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         listOf(0 to "Tài khoản 1", 1 to "Tài khoản 2", 2 to "Tài khoản 3").forEach { (slot, label) ->
+                            val selected = activeSlot == slot
                             FilterChip(
-                                selected = activeSlot == slot,
+                                selected = selected,
                                 onClick = { viewModel.switchTelegramAccount(slot) },
                                 label = { Text(label) },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = colors.accent,
-                                    selectedLabelColor = Color.White
-                                )
+                                colors = appleFilterChipColors(),
+                                border = appleFilterChipBorder(selected)
                             )
                         }
                     }
@@ -640,30 +648,29 @@ fun TelegramSourcePickerScreen(
                 },
                 singleLine = true,
                 shape = RoundedCornerShape(16.dp),
+                colors = appleOutlinedTextFieldColors(),
                 modifier = Modifier.fillMaxWidth()
             )
 
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 item {
+                    val selected = activeTypeFilter == null
                     FilterChip(
-                        selected = activeTypeFilter == null,
+                        selected = selected,
                         onClick = { activeTypeFilter = null },
                         label = { Text("Tất cả (${chats.size})") },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = colors.accent,
-                            selectedLabelColor = Color.White
-                        )
+                        colors = appleFilterChipColors(),
+                        border = appleFilterChipBorder(selected)
                     )
                 }
                 items(TelegramChatType.entries) { chatType ->
+                    val selected = activeTypeFilter == chatType
                     FilterChip(
-                        selected = activeTypeFilter == chatType,
+                        selected = selected,
                         onClick = { activeTypeFilter = if (activeTypeFilter == chatType) null else chatType },
                         label = { Text(chatType.labelVi) },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = colors.accent,
-                            selectedLabelColor = Color.White
-                        )
+                        colors = appleFilterChipColors(),
+                        border = appleFilterChipBorder(selected)
                     )
                 }
             }
@@ -740,9 +747,10 @@ fun TelegramSourcePickerScreen(
             }
         }
 
+        val pickerBottomClearance = LocalMiniPlayerBottomClearance.current
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 140.dp),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = pickerBottomClearance),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             items(filteredChats, key = { it.chatId }) { chat ->
@@ -795,7 +803,9 @@ fun TelegramSourcePickerScreen(
                                         leadingIcon = {
                                             Icon(Icons.Filled.Forum, contentDescription = null, modifier = Modifier.size(14.dp), tint = colors.accent)
                                         },
-                                        label = { Text("${topic.name} (${topic.trackCount})") }
+                                        label = { Text("${topic.name} (${topic.trackCount})") },
+                                        colors = appleFilterChipColors(),
+                                        border = appleFilterChipBorder(false)
                                     )
                                 }
                             }
@@ -878,9 +888,10 @@ fun TopicTracksScreen(
                 )
             }
         } else {
+            val topicBottomClearance = LocalMiniPlayerBottomClearance.current
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(top = 4.dp, bottom = 150.dp),
+                contentPadding = PaddingValues(top = 4.dp, bottom = topicBottomClearance),
                 verticalArrangement = Arrangement.spacedBy(0.dp)
             ) {
                 items(tracks, key = { it.id }) { track ->

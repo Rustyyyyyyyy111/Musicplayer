@@ -24,12 +24,13 @@ val OledTextPrimary = Color(0xFFFFFFFF)
 val OledTextSecondary = Color(0xFFAEAEB2)
 val OledDivider = Color(0x26FFFFFF)
 
-// Theme C — Liquid Glass Fallback & Tint Tokens
+// Theme C — Liquid Glass Balanced Dark Frosted Scrim & Tint Tokens
 val LiquidGlassBase = Color(0xFF0B0B10)
-val LiquidGlassCard = Color(0x2EFFFFFF)
-val LiquidGlassCardDark = Color(0x5216161C)
-val LiquidGlassBorder = Color(0x3DFFFFFF)
-val LiquidGlassNavSurface = Color(0x47121218)
+val LiquidGlassCard = Color(0xA614141C)
+val LiquidGlassCardDark = Color(0xC2121219)
+val LiquidGlassElevated = Color(0xBD1D1D28)
+val LiquidGlassBorder = Color(0x4DFFFFFF)
+val LiquidGlassNavSurface = Color(0xD612121A)
 val LiquidGlassModalSurface = Color(0xFF1C1C1E).copy(alpha = 0.92f)
 val LiquidGlassModalCardSurface = Color(0xFF28282E)
 val LiquidGlassModalBorder = Color.White.copy(alpha = 0.15f)

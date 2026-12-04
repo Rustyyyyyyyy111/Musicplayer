@@ -48,6 +48,7 @@ import com.laughing.musicplayer.data.youtube.YouTubeSearchTab
 import com.laughing.musicplayer.ui.components.AddToPlaylistDialog
 import com.laughing.musicplayer.ui.components.AppleCard
 import com.laughing.musicplayer.ui.components.ArtworkImage
+import com.laughing.musicplayer.ui.components.LocalMiniPlayerBottomClearance
 import com.laughing.musicplayer.ui.components.TrackRowItem
 import com.laughing.musicplayer.ui.theme.LocalMusicPlayerColors
 import com.laughing.musicplayer.ui.viewmodel.MusicPlayerViewModel
@@ -120,9 +121,10 @@ fun YouTubePlaylistDetailScreen(
             }
         }
 
+        val bottomClearance = LocalMiniPlayerBottomClearance.current
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(top = 4.dp, bottom = 160.dp),
+            contentPadding = PaddingValues(top = 4.dp, bottom = bottomClearance),
             verticalArrangement = Arrangement.spacedBy(0.dp)
         ) {
             item(key = "playlist_hero") {

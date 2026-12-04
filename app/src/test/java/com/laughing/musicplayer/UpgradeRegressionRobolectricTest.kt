@@ -939,4 +939,83 @@ class UpgradeRegressionRobolectricTest {
             db.close()
         }
     }
+
+    @Test
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    fun lockScreenSessionMaintainsImmediateNextTrackMetadataAndBufferingStateDuringSkip() = runBlocking {
+        val app = ApplicationProvider.getApplicationContext<Context>().applicationContext as MusicPlayerApplication
+        val serviceController = org.robolectric.Robolectric
+            .buildService(com.laughing.musicplayer.audio.MusicLibraryService::class.java)
+            .create()
+        val service = serviceController.get()
+        val sessionPlayer = service.getSessionPlayerForTesting()
+        assertNotNull("MediaLibraryService session player must be created", sessionPlayer)
+
+        val playerController = app.container.playerController
+        val firstTrack = Track(
+            id = "lock_next_1",
+            title = "First Song",
+            artist = "Artist One",
+            album = "Album One",
+            source = MusicSource.YOUTUBE_MUSIC,
+            durationMs = 185_000L,
+            format = AudioFormat.OPUS,
+            youtubeVideoId = "test_vid_1",
+            streamUri = "https://www.youtube.com/watch?v=test_vid_1"
+        )
+        val nextTrack = Track(
+            id = "lock_next_2",
+            title = "Immediate Next Song",
+            artist = "Artist Two",
+            album = "Album Two",
+            source = MusicSource.YOUTUBE_MUSIC,
+            durationMs = 212_000L,
+            format = AudioFormat.OPUS,
+            youtubeVideoId = "test_vid_2",
+            streamUri = "https://www.youtube.com/watch?v=test_vid_2"
+        )
+
+        val observedStates = mutableListOf<Int>()
+        val observedItemCounts = mutableListOf<Int>()
+        val listener = object : androidx.media3.common.Player.Listener {
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                observedStates += playbackState
+            }
+
+            override fun onMediaItemTransition(mediaItem: androidx.media3.common.MediaItem?, reason: Int) {
+                observedItemCounts += sessionPlayer!!.mediaItemCount
+            }
+        }
+        sessionPlayer!!.addListener(listener)
+
+        try {
+            playerController.playQueue(listOf(firstTrack, nextTrack), startIndex = 0)
+            sessionPlayer.seekToNext()
+
+            assertEquals(androidx.media3.common.Player.STATE_BUFFERING, sessionPlayer.playbackState)
+            assertTrue("playWhenReady must stay true while next track buffers", sessionPlayer.playWhenReady)
+            assertEquals(1, sessionPlayer.mediaItemCount)
+            assertFalse("Timeline must stay non-empty during next skip buffering", sessionPlayer.currentTimeline.isEmpty)
+            assertEquals(nextTrack.id, sessionPlayer.currentMediaItem?.mediaId)
+            assertEquals("Immediate Next Song", sessionPlayer.mediaMetadata.title?.toString())
+            assertEquals("Artist Two", sessionPlayer.mediaMetadata.artist?.toString())
+            assertFalse(
+                "Transition skip must not emit STATE_IDLE while buffering next track",
+                observedStates.contains(androidx.media3.common.Player.STATE_IDLE)
+            )
+            assertFalse(
+                "Transition skip must not drop mediaItemCount to 0 while buffering next track",
+                observedItemCounts.contains(0)
+            )
+
+            sessionPlayer.stop()
+            assertEquals(androidx.media3.common.Player.STATE_IDLE, sessionPlayer.playbackState)
+            assertEquals(0, sessionPlayer.mediaItemCount)
+            assertTrue(sessionPlayer.currentTimeline.isEmpty)
+        } finally {
+            sessionPlayer.removeListener(listener)
+            playerController.stopPlayback()
+            serviceController.destroy()
+        }
+    }
 }

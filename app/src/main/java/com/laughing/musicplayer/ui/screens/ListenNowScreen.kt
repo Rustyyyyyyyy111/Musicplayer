@@ -5,10 +5,12 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -20,7 +22,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.rounded.AutoAwesome
@@ -60,6 +64,7 @@ import com.laughing.musicplayer.ui.components.AddToPlaylistDialog
 import com.laughing.musicplayer.ui.components.AppleCard
 import com.laughing.musicplayer.ui.components.AppleModalBottomSheet
 import com.laughing.musicplayer.ui.components.ArtworkImage
+import com.laughing.musicplayer.ui.components.LocalMiniPlayerBottomClearance
 import com.laughing.musicplayer.ui.components.TrackRowItem
 import com.laughing.musicplayer.ui.components.formatDurationMs
 import com.laughing.musicplayer.ui.theme.LocalMusicPlayerColors
@@ -82,111 +87,204 @@ fun ListenNowScreen(viewModel: MusicPlayerViewModel) {
         viewModel.ensureAiSmartPlaylistForSession()
     }
 
-    LazyColumn(
+    val bottomClearance = LocalMiniPlayerBottomClearance.current
+    val showcaseTracks: List<Track> = if (recentTracks.isNotEmpty()) recentTracks else allTracks.take(12)
+    val actionLinkColor = if (colors.themeMode == ThemeMode.LIQUID_GLASS) Color(0xFFFF7A93) else colors.accent
+
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
-            .testTag("listen_now_screen"),
-        contentPadding = PaddingValues(top = 12.dp, bottom = 160.dp),
-        verticalArrangement = Arrangement.spacedBy(0.dp)
+            .testTag("listen_now_screen")
     ) {
-        item(key = "listen_now_header") {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 4.dp)
-            ) {
-                Text(
-                    text = "Nghe nhạc",
-                    style = MaterialTheme.typography.displayLarge,
-                    color = colors.textPrimary
-                )
-                Text(
-                    text = "Trải nghiệm âm thanh lossless & đám mây",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = colors.textSecondary
-                )
-            }
-        }
+        val isWideLandscape = maxWidth >= 600.dp
 
-        // Featured AI Smart Playlist Hero Card (5 preview tracks + Full Mix Sheet)
-        item(key = "ai_smart_playlist_hero") {
-            AiSmartPlaylistHeroCard(
-                state = aiMix,
-                currentTrackId = playback.currentTrack?.id,
-                onPlayAll = { viewModel.playAiSmartPlaylist(0) },
-                onRefresh = { viewModel.refreshAiSmartPlaylist(forceRefresh = true) },
-                onPlayPreviewTrack = { idx -> viewModel.playAiSmartPlaylist(idx) },
-                onViewAll = { showFullMixSheet = true },
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
-            )
-        }
-
-        // Recently Played / Library Discovery
-        val showcaseTracks: List<Track> = if (recentTracks.isNotEmpty()) recentTracks else allTracks.take(12)
-        if (showcaseTracks.isNotEmpty()) {
-            item(key = "showcase_header") {
+        if (isWideLandscape) {
+            Column(modifier = Modifier.fillMaxSize()) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 6.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     Text(
-                        text = if (recentTracks.isNotEmpty()) "Nghe gần đây" else "Khám phá thư viện",
-                        style = MaterialTheme.typography.headlineMedium,
+                        text = "Nghe nhạc",
+                        style = MaterialTheme.typography.headlineLarge,
+                        fontWeight = FontWeight.Bold,
                         color = colors.textPrimary
                     )
                     Text(
-                        text = "Phát tất cả",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = colors.accent,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable { viewModel.playTrack(showcaseTracks.first(), showcaseTracks) }
-                            .padding(6.dp)
+                        text = "Trải nghiệm âm thanh lossless & đám mây",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
                     )
                 }
-            }
-            items(showcaseTracks.take(12), key = { "recent_${it.id}" }) { track ->
-                TrackRowItem(
-                    track = track,
-                    isCurrent = playback.currentTrack?.id == track.id,
-                    onPlay = { viewModel.playTrack(track, showcaseTracks) },
-                    onToggleFavorite = { viewModel.toggleFavorite(track) },
-                    onDownload = { viewModel.downloadTrack(track) },
-                    onAddToQueue = { viewModel.addToQueueNext(track) },
-                    onDeleteLocal = { viewModel.deleteLocalTrackOnly(track) },
-                    onAddToPlaylist = { addToPlaylistTarget = track },
-                    modifier = Modifier.animateItem()
-                )
-            }
-        } else if (aiMix.tracks.isEmpty() && !aiMix.isGenerating) {
-            item(key = "listen_now_empty") {
-                AppleCard(
-                    cornerRadius = 22.dp,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
+
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(16.dp)
                 ) {
                     Column(
-                        modifier = Modifier.fillMaxWidth().padding(24.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                        modifier = Modifier
+                            .weight(0.52f)
+                            .fillMaxHeight()
+                            .verticalScroll(rememberScrollState())
+                            .padding(top = 4.dp, bottom = bottomClearance)
                     ) {
-                        Icon(
-                            imageVector = Icons.Filled.PlayArrow,
-                            contentDescription = null,
-                            tint = colors.accent,
-                            modifier = Modifier.size(40.dp)
+                        AiSmartPlaylistHeroCard(
+                            state = aiMix,
+                            currentTrackId = playback.currentTrack?.id,
+                            onPlayAll = { viewModel.playAiSmartPlaylist(0) },
+                            onRefresh = { viewModel.refreshAiSmartPlaylist(forceRefresh = true) },
+                            onPlayPreviewTrack = { idx -> viewModel.playAiSmartPlaylist(idx) },
+                            onViewAll = { showFullMixSheet = true },
+                            compactLandscape = true
                         )
+                    }
+
+                    LazyColumn(
+                        modifier = Modifier
+                            .weight(0.48f)
+                            .fillMaxHeight(),
+                        contentPadding = PaddingValues(top = 4.dp, bottom = bottomClearance),
+                        verticalArrangement = Arrangement.spacedBy(0.dp)
+                    ) {
+                        if (showcaseTracks.isNotEmpty()) {
+                            item(key = "showcase_header") {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(start = 4.dp, end = 4.dp, top = 2.dp, bottom = 6.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = if (recentTracks.isNotEmpty()) "Nghe gần đây" else "Khám phá thư viện",
+                                        style = MaterialTheme.typography.titleLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        color = colors.textPrimary
+                                    )
+                                    Text(
+                                        text = "Phát tất cả",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = actionLinkColor,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .clickable { viewModel.playTrack(showcaseTracks.first(), showcaseTracks) }
+                                            .padding(horizontal = 8.dp, vertical = 6.dp)
+                                    )
+                                }
+                            }
+                            items(showcaseTracks.take(12), key = { "recent_${it.id}" }) { track ->
+                                TrackRowItem(
+                                    track = track,
+                                    isCurrent = playback.currentTrack?.id == track.id,
+                                    onPlay = { viewModel.playTrack(track, showcaseTracks) },
+                                    onToggleFavorite = { viewModel.toggleFavorite(track) },
+                                    onDownload = { viewModel.downloadTrack(track) },
+                                    onAddToQueue = { viewModel.addToQueueNext(track) },
+                                    onDeleteLocal = { viewModel.deleteLocalTrackOnly(track) },
+                                    onAddToPlaylist = { addToPlaylistTarget = track },
+                                    modifier = Modifier.animateItem()
+                                )
+                            }
+                        } else if (aiMix.tracks.isEmpty() && !aiMix.isGenerating) {
+                            item(key = "listen_now_empty") {
+                                ListenNowEmptyCard()
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(top = 12.dp, bottom = bottomClearance),
+                verticalArrangement = Arrangement.spacedBy(0.dp)
+            ) {
+                item(key = "listen_now_header") {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 4.dp)
+                    ) {
                         Text(
-                            text = "Thư viện đang sẵn sàng",
-                            style = MaterialTheme.typography.titleLarge,
+                            text = "Nghe nhạc",
+                            style = MaterialTheme.typography.displayLarge,
                             color = colors.textPrimary
                         )
                         Text(
-                            text = "Mở Thư viện, Tìm kiếm YouTube Music hoặc Cài đặt nguồn nhạc Telegram để bắt đầu thưởng thức.",
+                            text = "Trải nghiệm âm thanh lossless & đám mây",
                             style = MaterialTheme.typography.bodyMedium,
                             color = colors.textSecondary
+                        )
+                    }
+                }
+
+                // Featured AI Smart Playlist Hero Card (5 preview tracks + Full Mix Sheet)
+                item(key = "ai_smart_playlist_hero") {
+                    AiSmartPlaylistHeroCard(
+                        state = aiMix,
+                        currentTrackId = playback.currentTrack?.id,
+                        onPlayAll = { viewModel.playAiSmartPlaylist(0) },
+                        onRefresh = { viewModel.refreshAiSmartPlaylist(forceRefresh = true) },
+                        onPlayPreviewTrack = { idx -> viewModel.playAiSmartPlaylist(idx) },
+                        onViewAll = { showFullMixSheet = true },
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
+                    )
+                }
+
+                // Recently Played / Library Discovery
+                if (showcaseTracks.isNotEmpty()) {
+                    item(key = "showcase_header") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 6.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = if (recentTracks.isNotEmpty()) "Nghe gần đây" else "Khám phá thư viện",
+                                style = MaterialTheme.typography.headlineMedium,
+                                color = colors.textPrimary
+                            )
+                            Text(
+                                text = "Phát tất cả",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = actionLinkColor,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable { viewModel.playTrack(showcaseTracks.first(), showcaseTracks) }
+                                    .padding(6.dp)
+                            )
+                        }
+                    }
+                    items(showcaseTracks.take(12), key = { "recent_${it.id}" }) { track ->
+                        TrackRowItem(
+                            track = track,
+                            isCurrent = playback.currentTrack?.id == track.id,
+                            onPlay = { viewModel.playTrack(track, showcaseTracks) },
+                            onToggleFavorite = { viewModel.toggleFavorite(track) },
+                            onDownload = { viewModel.downloadTrack(track) },
+                            onAddToQueue = { viewModel.addToQueueNext(track) },
+                            onDeleteLocal = { viewModel.deleteLocalTrackOnly(track) },
+                            onAddToPlaylist = { addToPlaylistTarget = track },
+                            modifier = Modifier.animateItem()
+                        )
+                    }
+                } else if (aiMix.tracks.isEmpty() && !aiMix.isGenerating) {
+                    item(key = "listen_now_empty") {
+                        ListenNowEmptyCard(
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
                         )
                     }
                 }
@@ -321,6 +419,38 @@ fun ListenNowScreen(viewModel: MusicPlayerViewModel) {
 }
 
 @Composable
+private fun ListenNowEmptyCard(modifier: Modifier = Modifier) {
+    val colors = LocalMusicPlayerColors.current
+    AppleCard(
+        cornerRadius = 22.dp,
+        modifier = modifier
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Filled.PlayArrow,
+                contentDescription = null,
+                tint = colors.accent,
+                modifier = Modifier.size(40.dp)
+            )
+            Text(
+                text = "Thư viện đang sẵn sàng",
+                style = MaterialTheme.typography.titleLarge,
+                color = colors.textPrimary
+            )
+            Text(
+                text = "Mở Thư viện, Tìm kiếm YouTube Music hoặc Cài đặt nguồn nhạc Telegram để bắt đầu thưởng thức.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = colors.textSecondary
+            )
+        }
+    }
+}
+
+@Composable
 private fun AiSmartPlaylistHeroCard(
     state: AiSmartPlaylistUiState,
     currentTrackId: String?,
@@ -328,7 +458,8 @@ private fun AiSmartPlaylistHeroCard(
     onRefresh: () -> Unit,
     onPlayPreviewTrack: (Int) -> Unit,
     onViewAll: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    compactLandscape: Boolean = false
 ) {
     val colors = LocalMusicPlayerColors.current
     val shape = RoundedCornerShape(24.dp)
@@ -346,15 +477,15 @@ private fun AiSmartPlaylistHeroCard(
                 Color(0xFF141418)
             )
             ThemeMode.LIQUID_GLASS -> listOf(
-                colors.accent.copy(alpha = 0.30f),
-                Color(0xFF1E1E24).copy(alpha = 0.72f),
-                Color(0xFF16161B).copy(alpha = 0.80f)
+                colors.accent.copy(alpha = 0.24f),
+                Color(0xD916161E),
+                Color(0xE8111118)
             )
         }
     }
 
     val borderStroke = when (colors.themeMode) {
-        ThemeMode.LIQUID_GLASS -> BorderStroke(1.dp, Color.White.copy(alpha = 0.20f))
+        ThemeMode.LIQUID_GLASS -> BorderStroke(1.dp, Color.White.copy(alpha = 0.24f))
         ThemeMode.LIGHT -> BorderStroke(0.75.dp, colors.divider)
         ThemeMode.DARK -> BorderStroke(0.75.dp, Color.White.copy(alpha = 0.08f))
     }
@@ -362,7 +493,7 @@ private fun AiSmartPlaylistHeroCard(
     val previewSurfaceColor = when (colors.themeMode) {
         ThemeMode.LIGHT -> colors.elevatedSurface.copy(alpha = 0.58f)
         ThemeMode.DARK -> Color.White.copy(alpha = 0.05f)
-        ThemeMode.LIQUID_GLASS -> Color.White.copy(alpha = 0.08f)
+        ThemeMode.LIQUID_GLASS -> Color(0xBD1D1D28)
     }
 
     Surface(
@@ -378,11 +509,11 @@ private fun AiSmartPlaylistHeroCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(Brush.linearGradient(colors = gradientColors))
-                .padding(16.dp)
+                .padding(if (compactLandscape) 14.dp else 16.dp)
         ) {
             Column(
                 modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                verticalArrangement = Arrangement.spacedBy(if (compactLandscape) 8.dp else 10.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -391,7 +522,7 @@ private fun AiSmartPlaylistHeroCard(
                 ) {
                     Surface(
                         shape = RoundedCornerShape(10.dp),
-                        color = colors.accent.copy(alpha = if (colors.isDark) 0.24f else 0.14f)
+                        color = colors.accent.copy(alpha = if (colors.isDark) 0.28f else 0.14f)
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
@@ -401,7 +532,7 @@ private fun AiSmartPlaylistHeroCard(
                             Icon(
                                 imageVector = Icons.Rounded.AutoAwesome,
                                 contentDescription = null,
-                                tint = colors.accent,
+                                tint = if (colors.isDark) Color.White else colors.accent,
                                 modifier = Modifier.size(14.dp)
                             )
                             Text(
@@ -426,7 +557,7 @@ private fun AiSmartPlaylistHeroCard(
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
                         text = state.mixTitle,
-                        style = MaterialTheme.typography.headlineMedium,
+                        style = if (compactLandscape) MaterialTheme.typography.titleLarge else MaterialTheme.typography.headlineMedium,
                         fontWeight = FontWeight.Bold,
                         color = colors.textPrimary
                     )
@@ -489,9 +620,12 @@ private fun AiSmartPlaylistHeroCard(
                     OutlinedButton(
                         onClick = onRefresh,
                         shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            containerColor = if (colors.themeMode == ThemeMode.LIQUID_GLASS) Color(0xBA1A1A24) else Color.Transparent
+                        ),
                         border = BorderStroke(
                             1.dp,
-                            if (colors.isDark) Color.White.copy(alpha = 0.22f) else colors.divider
+                            if (colors.isDark) Color.White.copy(alpha = 0.28f) else colors.divider
                         ),
                         modifier = Modifier
                             .heightIn(min = 48.dp)
@@ -605,7 +739,7 @@ private fun AiSmartPlaylistHeroCard(
                                 text = "Xem tất cả (${state.tracks.size} bài)",
                                 style = MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.SemiBold,
-                                color = colors.accent
+                                color = if (colors.themeMode == ThemeMode.LIQUID_GLASS) Color(0xFFFF7A93) else colors.accent
                             )
                         }
                     }

@@ -6,11 +6,14 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import androidx.media3.common.C
+import androidx.media3.common.FlagSet
 import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
+import androidx.media3.common.Timeline
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.source.SinglePeriodTimeline
 import androidx.media3.session.CommandButton
 import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.LibraryResult
@@ -26,6 +29,7 @@ import com.laughing.musicplayer.MusicPlayerApplication
 import com.laughing.musicplayer.core.model.LyricLine
 import com.laughing.musicplayer.core.model.MusicSource
 import com.laughing.musicplayer.core.model.PlaylistItem
+import com.laughing.musicplayer.core.model.RepeatMode
 import com.laughing.musicplayer.core.model.Track
 import com.laughing.musicplayer.core.util.VietnameseTextNormalizer
 import kotlinx.coroutines.CoroutineScope
@@ -46,6 +50,7 @@ import java.util.concurrent.ConcurrentHashMap
 class MusicLibraryService : MediaLibraryService() {
 
     private var mediaLibrarySession: MediaLibrarySession? = null
+    private var activeForwardingPlayer: LyricsForwardingPlayer? = null
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     @Volatile
@@ -59,6 +64,8 @@ class MusicLibraryService : MediaLibraryService() {
     private var lyricsLoadJob: Job? = null
 
     internal fun getLibraryCallbackForTesting(): MediaLibrarySession.Callback = LibraryCallback()
+
+    internal fun getSessionPlayerForTesting(): Player? = mediaLibrarySession?.player
 
     companion object {
         internal const val ROOT_ID = "root"
@@ -153,6 +160,7 @@ class MusicLibraryService : MediaLibraryService() {
         )
 
         val forwardingPlayer = LyricsForwardingPlayer(controller.activePlayer, controller)
+        activeForwardingPlayer = forwardingPlayer
         mediaLibrarySession = MediaLibrarySession.Builder(
             this,
             forwardingPlayer,
@@ -162,11 +170,25 @@ class MusicLibraryService : MediaLibraryService() {
             .build()
 
         controller.onActivePlayerChanged = { newPlayer ->
-            mediaLibrarySession?.player = LyricsForwardingPlayer(newPlayer, controller)
+            val updatedForwardingPlayer = LyricsForwardingPlayer(newPlayer, controller)
+            activeForwardingPlayer = updatedForwardingPlayer
+            mediaLibrarySession?.player = updatedForwardingPlayer
         }
 
         observeLockScreenLyricPreferences(app)
         observePlaybackForSyncedLyrics(app)
+        observePlaybackForTransitionContinuity(app)
+    }
+
+    private fun observePlaybackForTransitionContinuity(app: MusicPlayerApplication) {
+        serviceScope.launch {
+            app.container.playerController.playbackState.collect { state ->
+                val player = activeForwardingPlayer ?: return@collect
+                if (player.syncFromControllerState(state)) {
+                    triggerNotificationUpdate()
+                }
+            }
+        }
     }
 
     private fun observeLockScreenLyricPreferences(app: MusicPlayerApplication) {
@@ -258,6 +280,7 @@ class MusicLibraryService : MediaLibraryService() {
         }
         lyricsLoadJob?.cancel()
         serviceScope.cancel()
+        activeForwardingPlayer = null
         mediaLibrarySession?.run {
             release()
             mediaLibrarySession = null
@@ -307,8 +330,164 @@ class MusicLibraryService : MediaLibraryService() {
 
         private val listenerWrappers = ConcurrentHashMap<Player.Listener, Player.Listener>()
 
+        @Volatile
+        private var latchedTransitionTrack: Track? = null
+
+        @Volatile
+        private var wasNotifiedInTransition: Boolean = false
+
+        private fun resolveTransitionTrack(): Track? {
+            if (super.getMediaItemCount() > 0) {
+                latchedTransitionTrack = null
+                wasNotifiedInTransition = false
+                return null
+            }
+            val state = controller.playbackState.value
+            if (state.isBuffering && state.currentTrack != null) {
+                latchedTransitionTrack = state.currentTrack
+                return state.currentTrack
+            }
+            return latchedTransitionTrack
+        }
+
+        private fun predictNextTrack(state: PlaybackState): Track? {
+            if (state.queue.isEmpty()) return null
+            if (state.shuffleEnabled && state.queue.size > 1) return null
+            val nextIdx = state.currentIndex + 1
+            return when {
+                nextIdx < state.queue.size -> state.queue[nextIdx]
+                state.repeatMode == RepeatMode.ALL || state.queue.isNotEmpty() -> state.queue[0]
+                else -> null
+            }
+        }
+
+        private fun predictPreviousTrack(state: PlaybackState): Track? {
+            if (state.queue.isEmpty()) return null
+            val prevIdx = if (state.currentIndex > 0) state.currentIndex - 1 else state.queue.lastIndex
+            return state.queue.getOrNull(prevIdx)
+        }
+
+        private fun prepareSkipTransition(isNext: Boolean) {
+            val state = controller.playbackState.value
+            if (state.queue.isEmpty()) return
+            val predicted = if (isNext) {
+                predictNextTrack(state) ?: state.currentTrack
+            } else {
+                predictPreviousTrack(state) ?: state.currentTrack
+            }
+            if (predicted != null) {
+                latchedTransitionTrack = predicted
+                wasNotifiedInTransition = true
+            }
+        }
+
+        internal fun syncFromControllerState(state: PlaybackState): Boolean {
+            if (super.getMediaItemCount() > 0) {
+                val cleared = latchedTransitionTrack != null || wasNotifiedInTransition
+                latchedTransitionTrack = null
+                wasNotifiedInTransition = false
+                return cleared
+            }
+            val current = state.currentTrack
+            if (state.isBuffering && current != null) {
+                val trackChanged = latchedTransitionTrack?.id != current.id ||
+                    latchedTransitionTrack?.title != current.title ||
+                    latchedTransitionTrack?.artworkUri != current.artworkUri
+                if (trackChanged || !wasNotifiedInTransition) {
+                    latchedTransitionTrack = current
+                    wasNotifiedInTransition = true
+                    dispatchTransitionPresentationEvents(current)
+                    return true
+                }
+                return false
+            }
+            if (!state.isBuffering && !state.isPlaying) {
+                if (latchedTransitionTrack != null || wasNotifiedInTransition) {
+                    latchedTransitionTrack = null
+                    wasNotifiedInTransition = false
+                    dispatchIdlePresentationEvents()
+                    return true
+                }
+            }
+            return false
+        }
+
+        private fun dispatchTransitionPresentationEvents(track: Track) {
+            val timeline = track.toTransitionTimeline()
+            val item = track.toTransitionMediaItem()
+            val metadata = track.toTransitionMediaMetadata()
+            val commands = availableCommands
+            val events = Player.Events(
+                FlagSet.Builder()
+                    .addAll(
+                        Player.EVENT_TIMELINE_CHANGED,
+                        Player.EVENT_MEDIA_ITEM_TRANSITION,
+                        Player.EVENT_MEDIA_METADATA_CHANGED,
+                        Player.EVENT_PLAY_WHEN_READY_CHANGED,
+                        Player.EVENT_PLAYBACK_STATE_CHANGED,
+                        Player.EVENT_AVAILABLE_COMMANDS_CHANGED
+                    )
+                    .build()
+            )
+            listenerWrappers.keys.toList().forEach { listener ->
+                listener.onAvailableCommandsChanged(commands)
+                listener.onTimelineChanged(timeline, Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED)
+                listener.onMediaItemTransition(item, Player.MEDIA_ITEM_TRANSITION_REASON_SEEK)
+                listener.onMediaMetadataChanged(metadata)
+                listener.onPlayWhenReadyChanged(true, Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)
+                listener.onPlaybackStateChanged(Player.STATE_BUFFERING)
+                listener.onEvents(this@LyricsForwardingPlayer, events)
+            }
+        }
+
+        private fun dispatchIdlePresentationEvents() {
+            val commands = availableCommands
+            val playbackState = super.getPlaybackState()
+            val playWhenReady = super.getPlayWhenReady()
+            val events = Player.Events(
+                FlagSet.Builder()
+                    .addAll(
+                        Player.EVENT_TIMELINE_CHANGED,
+                        Player.EVENT_MEDIA_ITEM_TRANSITION,
+                        Player.EVENT_MEDIA_METADATA_CHANGED,
+                        Player.EVENT_PLAY_WHEN_READY_CHANGED,
+                        Player.EVENT_PLAYBACK_STATE_CHANGED,
+                        Player.EVENT_IS_PLAYING_CHANGED,
+                        Player.EVENT_AVAILABLE_COMMANDS_CHANGED
+                    )
+                    .build()
+            )
+            listenerWrappers.keys.toList().forEach { listener ->
+                listener.onAvailableCommandsChanged(commands)
+                listener.onTimelineChanged(Timeline.EMPTY, Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED)
+                listener.onMediaItemTransition(null, Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED)
+                listener.onMediaMetadataChanged(MediaMetadata.EMPTY)
+                listener.onPlayWhenReadyChanged(playWhenReady, Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)
+                listener.onPlaybackStateChanged(playbackState)
+                listener.onIsPlayingChanged(false)
+                listener.onEvents(this@LyricsForwardingPlayer, events)
+            }
+        }
+
+        private fun effectiveCommands(base: Player.Commands): Player.Commands {
+            val augmented = augmentAvailableCommands(base)
+            return if (resolveTransitionTrack() != null) {
+                augmented.buildUpon()
+                    .addAll(
+                        Player.COMMAND_PLAY_PAUSE,
+                        Player.COMMAND_STOP,
+                        Player.COMMAND_GET_CURRENT_MEDIA_ITEM,
+                        Player.COMMAND_GET_TIMELINE,
+                        Player.COMMAND_GET_METADATA
+                    )
+                    .build()
+            } else {
+                augmented
+            }
+        }
+
         override fun getAvailableCommands(): Player.Commands {
-            return augmentAvailableCommands(super.getAvailableCommands())
+            return effectiveCommands(super.getAvailableCommands())
         }
 
         override fun isCommandAvailable(command: Int): Boolean {
@@ -317,8 +496,95 @@ class MusicLibraryService : MediaLibraryService() {
                 Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM,
                 Player.COMMAND_SEEK_TO_NEXT,
                 Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM -> true
+                Player.COMMAND_PLAY_PAUSE,
+                Player.COMMAND_STOP,
+                Player.COMMAND_GET_CURRENT_MEDIA_ITEM,
+                Player.COMMAND_GET_TIMELINE,
+                Player.COMMAND_GET_METADATA -> {
+                    resolveTransitionTrack() != null || super.isCommandAvailable(command)
+                }
                 else -> super.isCommandAvailable(command)
             }
+        }
+
+        override fun getPlaybackState(): Int {
+            return if (resolveTransitionTrack() != null) Player.STATE_BUFFERING else super.getPlaybackState()
+        }
+
+        override fun getPlayWhenReady(): Boolean {
+            return if (resolveTransitionTrack() != null) true else super.getPlayWhenReady()
+        }
+
+        override fun isPlaying(): Boolean {
+            return if (resolveTransitionTrack() != null) false else super.isPlaying()
+        }
+
+        override fun getMediaItemCount(): Int {
+            return if (resolveTransitionTrack() != null) 1 else super.getMediaItemCount()
+        }
+
+        override fun getCurrentMediaItemIndex(): Int {
+            return if (resolveTransitionTrack() != null) 0 else super.getCurrentMediaItemIndex()
+        }
+
+        override fun getCurrentPeriodIndex(): Int {
+            return if (resolveTransitionTrack() != null) 0 else super.getCurrentPeriodIndex()
+        }
+
+        override fun getMediaItemAt(index: Int): MediaItem {
+            val transition = resolveTransitionTrack()
+            return if (transition != null && index == 0) {
+                transition.toTransitionMediaItem()
+            } else {
+                super.getMediaItemAt(index)
+            }
+        }
+
+        override fun getCurrentMediaItem(): MediaItem? {
+            val transition = resolveTransitionTrack()
+            return transition?.toTransitionMediaItem() ?: super.getCurrentMediaItem()
+        }
+
+        override fun getCurrentTimeline(): Timeline {
+            val transition = resolveTransitionTrack()
+            return transition?.toTransitionTimeline() ?: super.getCurrentTimeline()
+        }
+
+        override fun getDuration(): Long {
+            val transition = resolveTransitionTrack()
+            return if (transition != null) {
+                transition.durationMs.takeIf { it > 0L } ?: C.TIME_UNSET
+            } else {
+                super.getDuration()
+            }
+        }
+
+        override fun getCurrentPosition(): Long {
+            return if (resolveTransitionTrack() != null) 0L else super.getCurrentPosition()
+        }
+
+        override fun getBufferedPosition(): Long {
+            return if (resolveTransitionTrack() != null) 0L else super.getBufferedPosition()
+        }
+
+        override fun getContentPosition(): Long {
+            return if (resolveTransitionTrack() != null) 0L else super.getContentPosition()
+        }
+
+        override fun getTotalBufferedDuration(): Long {
+            return if (resolveTransitionTrack() != null) 0L else super.getTotalBufferedDuration()
+        }
+
+        override fun isCurrentMediaItemDynamic(): Boolean {
+            return if (resolveTransitionTrack() != null) false else super.isCurrentMediaItemDynamic()
+        }
+
+        override fun isCurrentMediaItemLive(): Boolean {
+            return if (resolveTransitionTrack() != null) false else super.isCurrentMediaItemLive()
+        }
+
+        override fun isCurrentMediaItemSeekable(): Boolean {
+            return if (resolveTransitionTrack() != null) false else super.isCurrentMediaItemSeekable()
         }
 
         override fun hasNextMediaItem(): Boolean = true
@@ -326,29 +592,49 @@ class MusicLibraryService : MediaLibraryService() {
         override fun hasPreviousMediaItem(): Boolean = true
 
         override fun seekToNext() {
+            prepareSkipTransition(isNext = true)
             controller.skipToNext()
         }
 
         override fun seekToNextMediaItem() {
+            prepareSkipTransition(isNext = true)
             controller.skipToNext()
         }
 
         override fun seekToPrevious() {
+            if (super.getCurrentPosition() <= 3500L) {
+                prepareSkipTransition(isNext = false)
+            }
             controller.skipToPrevious()
         }
 
         override fun seekToPreviousMediaItem() {
+            if (super.getCurrentPosition() <= 3500L) {
+                prepareSkipTransition(isNext = false)
+            }
             controller.skipToPrevious()
         }
 
+        override fun pause() {
+            if (resolveTransitionTrack() != null && controller.playbackState.value.isBuffering) {
+                latchedTransitionTrack = null
+                wasNotifiedInTransition = false
+                controller.cancelActivePlaybackLoad()
+                return
+            }
+            super.pause()
+        }
+
         override fun stop() {
+            latchedTransitionTrack = null
+            wasNotifiedInTransition = false
             controller.stopPlayback()
         }
 
         override fun addListener(listener: Player.Listener) {
             val wrapper = object : Player.Listener {
                 override fun onAvailableCommandsChanged(availableCommands: Player.Commands) {
-                    listener.onAvailableCommandsChanged(augmentAvailableCommands(availableCommands))
+                    listener.onAvailableCommandsChanged(effectiveCommands(availableCommands))
                 }
 
                 override fun onEvents(player: Player, events: Player.Events) {
@@ -356,19 +642,34 @@ class MusicLibraryService : MediaLibraryService() {
                 }
 
                 override fun onIsPlayingChanged(isPlaying: Boolean) {
-                    listener.onIsPlayingChanged(isPlaying)
+                    val effectiveIsPlaying = if (resolveTransitionTrack() != null) false else isPlaying
+                    listener.onIsPlayingChanged(effectiveIsPlaying)
                 }
 
                 override fun onPlaybackStateChanged(playbackState: Int) {
-                    listener.onPlaybackStateChanged(playbackState)
+                    val effectiveState = if (resolveTransitionTrack() != null) {
+                        Player.STATE_BUFFERING
+                    } else {
+                        playbackState
+                    }
+                    listener.onPlaybackStateChanged(effectiveState)
                 }
 
                 override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
-                    listener.onPlayWhenReadyChanged(playWhenReady, reason)
+                    val effectivePlayWhenReady = if (resolveTransitionTrack() != null) true else playWhenReady
+                    listener.onPlayWhenReadyChanged(effectivePlayWhenReady, reason)
+                }
+
+                override fun onTimelineChanged(timeline: Timeline, reason: Int) {
+                    val transition = resolveTransitionTrack()
+                    val effectiveTimeline = transition?.toTransitionTimeline() ?: timeline
+                    listener.onTimelineChanged(effectiveTimeline, reason)
                 }
 
                 override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
-                    listener.onMediaItemTransition(mediaItem, reason)
+                    val transition = resolveTransitionTrack()
+                    val effectiveItem = transition?.toTransitionMediaItem() ?: mediaItem
+                    listener.onMediaItemTransition(effectiveItem, reason)
                 }
 
                 override fun onMediaMetadataChanged(mediaMetadata: MediaMetadata) {
@@ -380,7 +681,24 @@ class MusicLibraryService : MediaLibraryService() {
                     newPosition: Player.PositionInfo,
                     reason: Int
                 ) {
-                    listener.onPositionDiscontinuity(oldPosition, newPosition, reason)
+                    val transition = resolveTransitionTrack()
+                    if (transition != null) {
+                        val item = transition.toTransitionMediaItem()
+                        val patchedNew = Player.PositionInfo(
+                            newPosition.windowUid ?: item.mediaId,
+                            0,
+                            item,
+                            newPosition.periodUid ?: item.mediaId,
+                            0,
+                            0L,
+                            0L,
+                            C.INDEX_UNSET,
+                            C.INDEX_UNSET
+                        )
+                        listener.onPositionDiscontinuity(oldPosition, patchedNew, reason)
+                    } else {
+                        listener.onPositionDiscontinuity(oldPosition, newPosition, reason)
+                    }
                 }
             }
             listenerWrappers[listener] = wrapper
@@ -393,6 +711,10 @@ class MusicLibraryService : MediaLibraryService() {
         }
 
         override fun getMediaMetadata(): MediaMetadata {
+            val transition = resolveTransitionTrack()
+            if (transition != null) {
+                return transition.toTransitionMediaMetadata()
+            }
             val base = super.getMediaMetadata()
             val lyric = currentLyricLine
             return if (showLyricsOnLockScreen && !lyric.isNullOrBlank()) {
@@ -403,6 +725,41 @@ class MusicLibraryService : MediaLibraryService() {
                 base
             }
         }
+    }
+
+    private fun Track.toTransitionMediaMetadata(): MediaMetadata {
+        val artUri = artworkUri?.takeIf { it.isNotBlank() }?.let { raw ->
+            if (raw.startsWith("/")) Uri.fromFile(File(raw)) else Uri.parse(raw)
+        }
+        return MediaMetadata.Builder()
+            .setTitle(title)
+            .setArtist(artist)
+            .setAlbumTitle(album)
+            .setArtworkUri(artUri)
+            .setIsBrowsable(false)
+            .setIsPlayable(true)
+            .setMediaType(MediaMetadata.MEDIA_TYPE_MUSIC)
+            .build()
+    }
+
+    private fun Track.toTransitionMediaItem(): MediaItem {
+        return MediaItem.Builder()
+            .setMediaId(id)
+            .setMediaMetadata(toTransitionMediaMetadata())
+            .build()
+    }
+
+    private fun Track.toTransitionTimeline(): Timeline {
+        val item = toTransitionMediaItem()
+        val durationUs = if (durationMs > 0L) durationMs * 1_000L else C.TIME_UNSET
+        return SinglePeriodTimeline(
+            durationUs,
+            /* isSeekable = */ false,
+            /* isDynamic = */ false,
+            /* useLiveConfiguration = */ false,
+            /* manifest = */ null,
+            item
+        )
     }
 
     private data class ResolvedExternalBatch(

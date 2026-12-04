@@ -54,6 +54,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -61,10 +62,14 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.SelectableChipColors
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TextFieldColors
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -101,6 +106,81 @@ import com.laughing.musicplayer.ui.theme.LocalLiquidGlassPalette
 import com.laughing.musicplayer.ui.theme.LocalMusicPlayerColors
 import com.laughing.musicplayer.ui.theme.applePressScale
 import com.laughing.musicplayer.ui.theme.rememberReducedMotionEnabled
+
+val LocalMiniPlayerBottomClearance = compositionLocalOf { 24.dp }
+
+@Composable
+fun appleFilterChipColors(
+    selectedContainerColor: Color? = null,
+    selectedLabelColor: Color = Color.White
+): SelectableChipColors {
+    val colors = LocalMusicPlayerColors.current
+    val activeContainer = selectedContainerColor ?: colors.accent
+    val inactiveContainer = when (colors.themeMode) {
+        ThemeMode.LIQUID_GLASS -> Color(0xBD181822)
+        ThemeMode.DARK -> colors.elevatedSurface.copy(alpha = 0.72f)
+        ThemeMode.LIGHT -> colors.elevatedSurface.copy(alpha = 0.85f)
+    }
+    val inactiveLabel = when (colors.themeMode) {
+        ThemeMode.LIQUID_GLASS -> Color(0xFFF5F5FA)
+        else -> colors.textPrimary
+    }
+    return FilterChipDefaults.filterChipColors(
+        containerColor = inactiveContainer,
+        labelColor = inactiveLabel,
+        iconColor = colors.textSecondary,
+        selectedContainerColor = activeContainer,
+        selectedLabelColor = selectedLabelColor,
+        selectedLeadingIconColor = selectedLabelColor
+    )
+}
+
+@Composable
+fun appleFilterChipBorder(selected: Boolean): BorderStroke {
+    val colors = LocalMusicPlayerColors.current
+    return FilterChipDefaults.filterChipBorder(
+        enabled = true,
+        selected = selected,
+        borderColor = when (colors.themeMode) {
+            ThemeMode.LIQUID_GLASS -> Color.White.copy(alpha = 0.28f)
+            ThemeMode.DARK -> colors.divider
+            ThemeMode.LIGHT -> colors.divider
+        },
+        selectedBorderColor = Color.Transparent,
+        borderWidth = if (colors.themeMode == ThemeMode.LIQUID_GLASS) 0.85.dp else 0.75.dp
+    )
+}
+
+@Composable
+fun appleOutlinedTextFieldColors(): TextFieldColors {
+    val colors = LocalMusicPlayerColors.current
+    val container = when (colors.themeMode) {
+        ThemeMode.LIQUID_GLASS -> Color(0xBA161620)
+        ThemeMode.DARK -> colors.cardSurface
+        ThemeMode.LIGHT -> colors.cardSurface
+    }
+    return OutlinedTextFieldDefaults.colors(
+        focusedContainerColor = container,
+        unfocusedContainerColor = container,
+        focusedTextColor = colors.textPrimary,
+        unfocusedTextColor = colors.textPrimary,
+        focusedBorderColor = colors.accent,
+        unfocusedBorderColor = if (colors.themeMode == ThemeMode.LIQUID_GLASS) {
+            Color.White.copy(alpha = 0.28f)
+        } else {
+            colors.divider
+        },
+        focusedLeadingIconColor = colors.accent,
+        unfocusedLeadingIconColor = colors.textSecondary,
+        focusedTrailingIconColor = colors.textPrimary,
+        unfocusedTrailingIconColor = colors.textSecondary,
+        focusedPlaceholderColor = colors.textSecondary,
+        unfocusedPlaceholderColor = colors.textSecondary,
+        focusedLabelColor = colors.accent,
+        unfocusedLabelColor = colors.textSecondary,
+        cursorColor = colors.accent
+    )
+}
 
 @Composable
 fun AppleMusicSurfaceBackground(
@@ -148,9 +228,23 @@ fun AppleMusicSurfaceBackground(
                     .background(
                         Brush.verticalGradient(
                             colors = listOf(
-                                palette.dominant.copy(alpha = 0.72f),
-                                palette.muted.copy(alpha = 0.80f),
-                                LiquidGlassBase.copy(alpha = 0.90f)
+                                palette.dominant.copy(alpha = 0.64f),
+                                palette.muted.copy(alpha = 0.76f),
+                                LiquidGlassBase.copy(alpha = 0.88f)
+                            )
+                        )
+                    )
+            )
+            // Balanced dark frosted scrim prevents bright pink/peach artwork from washing out foreground text
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                Color.Black.copy(alpha = 0.42f),
+                                Color.Black.copy(alpha = 0.46f),
+                                Color.Black.copy(alpha = 0.60f)
                             )
                         )
                     )
@@ -338,8 +432,11 @@ fun AppleMusicSegmentedSwitcher(
             .height(44.dp)
             .testTag("source_switcher"),
         shape = RoundedCornerShape(22.dp),
-        color = colors.elevatedSurface.copy(alpha = if (colors.themeMode == ThemeMode.LIQUID_GLASS) 0.5f else 1f),
-        border = if (colors.themeMode == ThemeMode.LIQUID_GLASS) BorderStroke(0.5.dp, colors.glassStroke) else null
+        color = when (colors.themeMode) {
+            ThemeMode.LIQUID_GLASS -> Color(0xC7161620)
+            else -> colors.elevatedSurface
+        },
+        border = if (colors.themeMode == ThemeMode.LIQUID_GLASS) BorderStroke(0.9.dp, colors.glassStroke) else null
     ) {
         BoxWithConstraints(modifier = Modifier.fillMaxSize().padding(4.dp)) {
             val segmentWidth = maxWidth / sources.size
@@ -366,6 +463,7 @@ fun AppleMusicSegmentedSwitcher(
                         targetValue = when {
                             isSelected && colors.themeMode == ThemeMode.LIGHT -> colors.accent
                             isSelected -> Color.White
+                            colors.themeMode == ThemeMode.LIQUID_GLASS -> Color(0xFFEAEAF0)
                             else -> colors.textSecondary
                         },
                         label = "seg_text"
@@ -382,7 +480,7 @@ fun AppleMusicSegmentedSwitcher(
                         Text(
                             text = src.labelVi,
                             style = MaterialTheme.typography.labelLarge,
-                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold,
                             color = textColor,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
@@ -426,11 +524,14 @@ fun FloatingMiniPlayer(
             .testTag("floating_mini_player"),
         shape = shape,
         color = if (colors.themeMode == ThemeMode.LIQUID_GLASS) {
-            Color(0xB8181820)
+            Color(0xD114141C)
         } else {
             colors.cardSurface
         },
-        border = BorderStroke(0.75.dp, colors.glassStroke),
+        border = BorderStroke(
+            width = if (colors.themeMode == ThemeMode.LIQUID_GLASS) 1.dp else 0.75.dp,
+            color = colors.glassStroke
+        ),
         shadowElevation = 10.dp
     ) {
         Column {

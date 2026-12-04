@@ -8,6 +8,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -20,6 +21,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -111,6 +113,9 @@ import com.laughing.musicplayer.ui.components.AppleAlertDialog
 import com.laughing.musicplayer.ui.components.AppleCard
 import com.laughing.musicplayer.ui.components.AppleModalBottomSheet
 import com.laughing.musicplayer.ui.components.ArtworkImage
+import com.laughing.musicplayer.ui.components.LocalMiniPlayerBottomClearance
+import com.laughing.musicplayer.ui.components.appleFilterChipBorder
+import com.laughing.musicplayer.ui.components.appleFilterChipColors
 import com.laughing.musicplayer.ui.components.rememberLocalMusicScannerLauncher
 import com.laughing.musicplayer.ui.theme.LocalMusicPlayerColors
 import com.laughing.musicplayer.ui.viewmodel.MusicPlayerViewModel
@@ -184,91 +189,120 @@ fun SettingsScreen(
         }
     }
 
-    LazyColumn(
-        modifier = Modifier
-            .fillMaxSize()
-            .testTag("settings_screen"),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 160.dp),
-        verticalArrangement = Arrangement.spacedBy(18.dp)
-    ) {
-        item {
-            Text(
-                text = "Cài đặt",
-                style = MaterialTheme.typography.displayLarge,
-                color = colors.textPrimary
-            )
-        }
+    val bottomClearance = LocalMiniPlayerBottomClearance.current
 
-        // Section 1: Hiển thị (single consolidated Appearance entry)
-        item {
-            SettingsSectionHeader("Hiển thị")
-            AppleCard(cornerRadius = 22.dp) {
-                Row(
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val isLandscape = maxWidth >= 600.dp
+
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .testTag("settings_screen"),
+            contentPadding = PaddingValues(
+                start = 16.dp,
+                end = 16.dp,
+                top = if (isLandscape) 12.dp else 16.dp,
+                bottom = bottomClearance
+            ),
+            verticalArrangement = Arrangement.spacedBy(if (isLandscape) 14.dp else 18.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            item {
+                Text(
+                    text = "Cài đặt",
+                    style = if (isLandscape) MaterialTheme.typography.headlineLarge else MaterialTheme.typography.displayLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = colors.textPrimary,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable { showAppearanceSheet = true }
-                        .padding(horizontal = 16.dp, vertical = 14.dp)
-                        .testTag("setting_appearance_row"),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = colors.accent.copy(alpha = 0.14f),
-                        modifier = Modifier.size(40.dp)
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
+                        .widthIn(max = 760.dp)
+                )
+            }
+
+            // Section 1: Hiển thị (single consolidated Appearance entry)
+            item {
+                Column(modifier = Modifier.fillMaxWidth().widthIn(max = 760.dp)) {
+                    SettingsSectionHeader("Hiển thị")
+                    AppleCard(cornerRadius = 22.dp) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { showAppearanceSheet = true }
+                                .padding(horizontal = 16.dp, vertical = 14.dp)
+                                .testTag("setting_appearance_row"),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = colors.accent.copy(alpha = if (colors.isDark) 0.24f else 0.14f),
+                                modifier = Modifier.size(40.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Palette,
+                                        contentDescription = "Giao diện",
+                                        tint = if (colors.themeMode == ThemeMode.LIQUID_GLASS) Color.White else colors.accent,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                }
+                            }
+                            Spacer(modifier = Modifier.width(14.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Giao diện",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = colors.textPrimary
+                                )
+                                Text(
+                                    text = "Chủ đề ứng dụng: ${prefs.themeMode.labelVi}",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = colors.textSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = when (colors.themeMode) {
+                                    ThemeMode.LIQUID_GLASS -> colors.accent
+                                    ThemeMode.DARK -> colors.accent.copy(alpha = 0.24f)
+                                    ThemeMode.LIGHT -> colors.accent.copy(alpha = 0.14f)
+                                },
+                                border = BorderStroke(
+                                    0.75.dp,
+                                    if (colors.themeMode == ThemeMode.LIQUID_GLASS) {
+                                        Color.White.copy(alpha = 0.28f)
+                                    } else {
+                                        colors.accent.copy(alpha = 0.35f)
+                                    }
+                                ),
+                                modifier = Modifier
+                                    .semantics(mergeDescendants = true) {}
+                                    .testTag("setting_active_theme_badge")
+                            ) {
+                                Text(
+                                    text = prefs.themeMode.labelVi,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (colors.isDark) Color.White else colors.accent,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(4.dp))
                             Icon(
-                                imageVector = Icons.Filled.Palette,
-                                contentDescription = "Giao diện",
-                                tint = colors.accent,
-                                modifier = Modifier.size(22.dp)
+                                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                contentDescription = null,
+                                tint = colors.textSecondary
                             )
                         }
                     }
-                    Spacer(modifier = Modifier.width(14.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Giao diện",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = colors.textPrimary
-                        )
-                        Text(
-                            text = "Chủ đề ứng dụng: ${prefs.themeMode.labelVi}",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = colors.textSecondary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    Surface(
-                        shape = RoundedCornerShape(999.dp),
-                        color = colors.accent.copy(alpha = 0.15f),
-                        border = BorderStroke(0.75.dp, colors.accent.copy(alpha = 0.35f)),
-                        modifier = Modifier
-                            .semantics(mergeDescendants = true) {}
-                            .testTag("setting_active_theme_badge")
-                    ) {
-                        Text(
-                            text = prefs.themeMode.labelVi,
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = colors.accent,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                        )
-                    }
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                        contentDescription = null,
-                        tint = colors.textSecondary
-                    )
                 }
             }
-        }
 
         // Section 2: Nguồn nhạc
         item {
+            Column(modifier = Modifier.fillMaxWidth().widthIn(max = 760.dp)) {
             SettingsSectionHeader("Nguồn nhạc")
             AppleCard(cornerRadius = 22.dp) {
                 Column(modifier = Modifier.fillMaxWidth()) {
@@ -417,14 +451,25 @@ fun SettingsScreen(
                         Spacer(modifier = Modifier.width(8.dp))
                         Surface(
                             shape = RoundedCornerShape(999.dp),
-                            color = colors.accent.copy(alpha = 0.15f),
-                            border = BorderStroke(0.75.dp, colors.accent.copy(alpha = 0.35f))
+                            color = when (colors.themeMode) {
+                                ThemeMode.LIQUID_GLASS -> colors.accent
+                                ThemeMode.DARK -> colors.accent.copy(alpha = 0.24f)
+                                ThemeMode.LIGHT -> colors.accent.copy(alpha = 0.14f)
+                            },
+                            border = BorderStroke(
+                                0.75.dp,
+                                if (colors.themeMode == ThemeMode.LIQUID_GLASS) {
+                                    Color.White.copy(alpha = 0.28f)
+                                } else {
+                                    colors.accent.copy(alpha = 0.35f)
+                                }
+                            )
                         ) {
                             Text(
                                 text = if (offlineScanState.isScanning) "Đang quét" else "Quét ngay",
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.SemiBold,
-                                color = colors.accent,
+                                color = if (colors.isDark) Color.White else colors.accent,
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                             )
                         }
@@ -457,10 +502,12 @@ fun SettingsScreen(
                     )
                 }
             }
+            }
         }
 
         // Section 3: Nhạc và phát lại
         item {
+            Column(modifier = Modifier.fillMaxWidth().widthIn(max = 760.dp)) {
             SettingsSectionHeader("Nhạc và phát lại")
             AppleCard(cornerRadius = 22.dp) {
                 Column(modifier = Modifier.fillMaxWidth()) {
@@ -564,10 +611,12 @@ fun SettingsScreen(
                     )
                 }
             }
+            }
         }
 
         // Section 4: Bộ nhớ
         item {
+            Column(modifier = Modifier.fillMaxWidth().widthIn(max = 760.dp)) {
             SettingsSectionHeader("Bộ nhớ")
             AppleCard(cornerRadius = 22.dp) {
                 Column(modifier = Modifier.fillMaxWidth()) {
@@ -638,10 +687,12 @@ fun SettingsScreen(
                     )
                 }
             }
+            }
         }
 
         // Section 5: Hệ thống
         item {
+            Column(modifier = Modifier.fillMaxWidth().widthIn(max = 760.dp)) {
             SettingsSectionHeader("Hệ thống")
             AppleCard(cornerRadius = 22.dp) {
                 Column(modifier = Modifier.fillMaxWidth()) {
@@ -679,7 +730,9 @@ fun SettingsScreen(
                     )
                 }
             }
+            }
         }
+    }
     }
 
     if (showAppearanceSheet) {
@@ -847,12 +900,15 @@ fun SettingsScreen(
             title = { Text("Cấu hình Proxy") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         ProxyType.entries.forEach { t ->
+                            val selected = pType == t
                             FilterChip(
-                                selected = pType == t,
+                                selected = selected,
                                 onClick = { pType = t },
-                                label = { Text(t.name) }
+                                label = { Text(t.name) },
+                                colors = appleFilterChipColors(),
+                                border = appleFilterChipBorder(selected)
                             )
                         }
                     }
@@ -928,6 +984,8 @@ fun DownloadsManagerScreen(
         if (filterStatus == null) downloads else downloads.filter { it.status == filterStatus }
     }
 
+    val downloadsBottomClearance = LocalMiniPlayerBottomClearance.current
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -942,11 +1000,13 @@ fun DownloadsManagerScreen(
             }
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 item {
+                    val selected = filterStatus == null
                     FilterChip(
-                        selected = filterStatus == null,
+                        selected = selected,
                         onClick = { filterStatus = null },
                         label = { Text("Tất cả (${downloads.size})") },
-                        colors = FilterChipDefaults.filterChipColors(selectedContainerColor = colors.accent, selectedLabelColor = Color.White)
+                        colors = appleFilterChipColors(),
+                        border = appleFilterChipBorder(selected)
                     )
                 }
                 items(
@@ -958,11 +1018,13 @@ fun DownloadsManagerScreen(
                         DownloadStatus.FAILED
                     )
                 ) { st ->
+                    val selected = filterStatus == st
                     FilterChip(
-                        selected = filterStatus == st,
+                        selected = selected,
                         onClick = { filterStatus = st },
                         label = { Text(st.labelVi) },
-                        colors = FilterChipDefaults.filterChipColors(selectedContainerColor = colors.accent, selectedLabelColor = Color.White)
+                        colors = appleFilterChipColors(),
+                        border = appleFilterChipBorder(selected)
                     )
                 }
             }
@@ -970,7 +1032,7 @@ fun DownloadsManagerScreen(
 
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 150.dp),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = downloadsBottomClearance),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             if (filtered.isEmpty()) {
@@ -1246,6 +1308,7 @@ fun ActivityLogsScreen(
                 "STORAGE" to "Lưu trữ & Tải"
             )
         }
+        val logsBottomClearance = LocalMiniPlayerBottomClearance.current
         LazyRow(
             modifier = Modifier.fillMaxWidth(),
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
@@ -1257,17 +1320,15 @@ fun ActivityLogsScreen(
                     selected = selected,
                     onClick = { selectedFilter = key },
                     label = { Text(label) },
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = colors.accent.copy(alpha = 0.16f),
-                        selectedLabelColor = colors.accent
-                    )
+                    colors = appleFilterChipColors(),
+                    border = appleFilterChipBorder(selected)
                 )
             }
         }
 
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 140.dp),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = logsBottomClearance),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             if (filteredLogs.isEmpty()) {
