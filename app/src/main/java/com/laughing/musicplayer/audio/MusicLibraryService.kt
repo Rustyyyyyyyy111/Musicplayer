@@ -31,7 +31,6 @@ import com.laughing.musicplayer.core.model.MusicSource
 import com.laughing.musicplayer.core.model.PlaylistItem
 import com.laughing.musicplayer.core.model.RepeatMode
 import com.laughing.musicplayer.core.model.Track
-import com.laughing.musicplayer.core.util.VietnameseTextNormalizer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -83,10 +82,20 @@ class MusicLibraryService : MediaLibraryService() {
 
         internal val ALWAYS_ENABLED_TRANSPORT_COMMANDS = Player.Commands.Builder()
             .addAll(
+                Player.COMMAND_PLAY_PAUSE,
+                Player.COMMAND_STOP,
+                Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM,
+                Player.COMMAND_SEEK_BACK,
+                Player.COMMAND_SEEK_FORWARD,
                 Player.COMMAND_SEEK_TO_PREVIOUS,
                 Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM,
                 Player.COMMAND_SEEK_TO_NEXT,
-                Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM
+                Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM,
+                Player.COMMAND_SET_SHUFFLE_MODE,
+                Player.COMMAND_SET_REPEAT_MODE,
+                Player.COMMAND_GET_CURRENT_MEDIA_ITEM,
+                Player.COMMAND_GET_TIMELINE,
+                Player.COMMAND_GET_METADATA
             )
             .build()
 
@@ -336,6 +345,24 @@ class MusicLibraryService : MediaLibraryService() {
         @Volatile
         private var wasNotifiedInTransition: Boolean = false
 
+        @Volatile
+        private var lastSyncedShuffle: Boolean = controller.playbackState.value.shuffleEnabled
+
+        @Volatile
+        private var lastSyncedRepeat: RepeatMode = controller.playbackState.value.repeatMode
+
+        private fun mapRepeatToPlayer(mode: RepeatMode): Int = when (mode) {
+            RepeatMode.OFF -> Player.REPEAT_MODE_OFF
+            RepeatMode.ONE -> Player.REPEAT_MODE_ONE
+            RepeatMode.ALL -> Player.REPEAT_MODE_ALL
+        }
+
+        private fun mapPlayerToRepeat(mode: Int): RepeatMode = when (mode) {
+            Player.REPEAT_MODE_ONE -> RepeatMode.ONE
+            Player.REPEAT_MODE_ALL -> RepeatMode.ALL
+            else -> RepeatMode.OFF
+        }
+
         private fun resolveTransitionTrack(): Track? {
             if (super.getMediaItemCount() > 0) {
                 latchedTransitionTrack = null
@@ -382,6 +409,20 @@ class MusicLibraryService : MediaLibraryService() {
         }
 
         internal fun syncFromControllerState(state: PlaybackState): Boolean {
+            if (state.shuffleEnabled != lastSyncedShuffle) {
+                lastSyncedShuffle = state.shuffleEnabled
+                listenerWrappers.keys.toList().forEach {
+                    it.onShuffleModeEnabledChanged(state.shuffleEnabled)
+                }
+            }
+            if (state.repeatMode != lastSyncedRepeat) {
+                lastSyncedRepeat = state.repeatMode
+                val mapped = mapRepeatToPlayer(state.repeatMode)
+                listenerWrappers.keys.toList().forEach {
+                    it.onRepeatModeChanged(mapped)
+                }
+            }
+
             if (super.getMediaItemCount() > 0) {
                 val cleared = latchedTransitionTrack != null || wasNotifiedInTransition
                 latchedTransitionTrack = null
@@ -492,12 +533,17 @@ class MusicLibraryService : MediaLibraryService() {
 
         override fun isCommandAvailable(command: Int): Boolean {
             return when (command) {
+                Player.COMMAND_PLAY_PAUSE,
+                Player.COMMAND_STOP,
+                Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM,
+                Player.COMMAND_SEEK_BACK,
+                Player.COMMAND_SEEK_FORWARD,
                 Player.COMMAND_SEEK_TO_PREVIOUS,
                 Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM,
                 Player.COMMAND_SEEK_TO_NEXT,
-                Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM -> true
-                Player.COMMAND_PLAY_PAUSE,
-                Player.COMMAND_STOP,
+                Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM,
+                Player.COMMAND_SET_SHUFFLE_MODE,
+                Player.COMMAND_SET_REPEAT_MODE -> true
                 Player.COMMAND_GET_CURRENT_MEDIA_ITEM,
                 Player.COMMAND_GET_TIMELINE,
                 Player.COMMAND_GET_METADATA -> {
@@ -615,6 +661,28 @@ class MusicLibraryService : MediaLibraryService() {
             controller.skipToPrevious()
         }
 
+        override fun play() {
+            val state = controller.playbackState.value
+            if (super.getMediaItemCount() == 0 && !state.isBuffering && state.currentTrack != null) {
+                controller.togglePlayPause()
+                return
+            }
+            super.play()
+        }
+
+        override fun setPlayWhenReady(playWhenReady: Boolean) {
+            val state = controller.playbackState.value
+            if (!playWhenReady && resolveTransitionTrack() != null && state.isBuffering) {
+                pause()
+                return
+            }
+            if (playWhenReady && super.getMediaItemCount() == 0 && !state.isBuffering && state.currentTrack != null) {
+                controller.togglePlayPause()
+                return
+            }
+            super.setPlayWhenReady(playWhenReady)
+        }
+
         override fun pause() {
             if (resolveTransitionTrack() != null && controller.playbackState.value.isBuffering) {
                 latchedTransitionTrack = null
@@ -623,6 +691,54 @@ class MusicLibraryService : MediaLibraryService() {
                 return
             }
             super.pause()
+        }
+
+        override fun seekTo(positionMs: Long) {
+            val dur = duration.takeIf { it > 0L && it != C.TIME_UNSET }
+            val clamped = if (dur != null) positionMs.coerceIn(0L, dur) else positionMs.coerceAtLeast(0L)
+            controller.seekTo(clamped)
+        }
+
+        override fun seekTo(mediaItemIndex: Int, positionMs: Long) {
+            val dur = duration.takeIf { it > 0L && it != C.TIME_UNSET }
+            val clamped = if (dur != null) positionMs.coerceIn(0L, dur) else positionMs.coerceAtLeast(0L)
+            if (mediaItemCount > 0 && mediaItemIndex == currentMediaItemIndex) {
+                controller.seekTo(clamped)
+            } else {
+                super.seekTo(mediaItemIndex, clamped)
+            }
+        }
+
+        override fun seekForward() {
+            val increment = seekForwardIncrement.takeIf { it > 0L } ?: 10_000L
+            seekTo(currentPosition + increment)
+        }
+
+        override fun seekBack() {
+            val increment = seekBackIncrement.takeIf { it > 0L } ?: 10_000L
+            seekTo((currentPosition - increment).coerceAtLeast(0L))
+        }
+
+        override fun getShuffleModeEnabled(): Boolean = controller.playbackState.value.shuffleEnabled
+
+        override fun setShuffleModeEnabled(shuffleModeEnabled: Boolean) {
+            lastSyncedShuffle = shuffleModeEnabled
+            controller.setShuffleEnabled(shuffleModeEnabled)
+            listenerWrappers.keys.toList().forEach {
+                it.onShuffleModeEnabledChanged(shuffleModeEnabled)
+            }
+        }
+
+        override fun getRepeatMode(): Int = mapRepeatToPlayer(controller.playbackState.value.repeatMode)
+
+        override fun setRepeatMode(repeatMode: Int) {
+            val mapped = mapPlayerToRepeat(repeatMode)
+            lastSyncedRepeat = mapped
+            controller.setRepeatMode(mapped)
+            val normalizedPlayerMode = mapRepeatToPlayer(mapped)
+            listenerWrappers.keys.toList().forEach {
+                it.onRepeatModeChanged(normalizedPlayerMode)
+            }
         }
 
         override fun stop() {
@@ -1060,13 +1176,64 @@ class MusicLibraryService : MediaLibraryService() {
             return future
         }
 
+        @Suppress("OVERRIDE_DEPRECATION")
+        override fun onPlaybackResumption(
+            mediaSession: MediaSession,
+            controller: MediaSession.ControllerInfo
+        ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
+            val future = SettableFuture.create<MediaSession.MediaItemsWithStartPosition>()
+            val app = application as MusicPlayerApplication
+            val trackDao = app.container.database.trackDao()
+            val playerController = app.container.playerController
+            val settingsDataStore = app.container.settingsDataStore
+
+            serviceScope.launch(Dispatchers.IO) {
+                try {
+                    val allTracks = trackDao.getAllTracksOnce().map { it.toDomain() }
+                    val resumeTracks = VoicePlaybackResolver.resolveResumeTracks(
+                        libraryTracks = allTracks,
+                        playerController = playerController,
+                        settingsDataStore = settingsDataStore
+                    )
+                    if (resumeTracks.isEmpty()) {
+                        future.setException(IllegalStateException("Chưa có bài hát nào để tiếp tục phát"))
+                        return@launch
+                    }
+                    val savedPos = playerController.playbackProgress.value.positionMs
+                        .takeIf { it > 0L }
+                        ?: settingsDataStore.preferencesFlow.first().lastPositionMs
+                    resolveMediaItemsAsync(
+                        mediaItemsSnapshot = resumeTracks.take(10).map { it.toBrowseMediaItem() },
+                        startIndex = 0,
+                        startPositionMs = savedPos.coerceAtLeast(0L),
+                        isReplacingQueue = true
+                    ) { res ->
+                        res.onSuccess { batch ->
+                            future.set(
+                                MediaSession.MediaItemsWithStartPosition(
+                                    batch.mediaItems,
+                                    batch.startIndex,
+                                    batch.startPositionMs
+                                )
+                            )
+                        }.onFailure { err ->
+                            future.setException(err)
+                        }
+                    }
+                } catch (t: Throwable) {
+                    future.setException(t)
+                }
+            }
+            return future
+        }
+
         private suspend fun findMatchingTracks(app: MusicPlayerApplication, query: String): List<Track> {
             if (query.isBlank()) return emptyList()
-            return app.container.database.trackDao().getAllTracksOnce()
-                .map { it.toDomain() }
-                .filter {
-                    VietnameseTextNormalizer.matches("${it.title} ${it.artist} ${it.album}", query)
-                }
+            val allTracks = app.container.database.trackDao().getAllTracksOnce().map { it.toDomain() }
+            return VoicePlaybackResolver.rankLibraryMatches(
+                request = VoicePlaybackRequest(query = query),
+                libraryTracks = allTracks
+            )
         }
 
         private fun resolveMediaItemsAsync(
@@ -1125,17 +1292,26 @@ class MusicLibraryService : MediaLibraryService() {
                                 playerController.playbackState.value.queue
                                     .forEach { t -> candidates += t.toBrowseMediaItem() to t }
                             }
-                            item.mediaId.isBlank() && !item.requestMetadata.searchQuery.isNullOrBlank() -> {
-                                val voiceMatches = trackDao.getAllTracksOnce()
-                                    .map { it.toDomain() }
-                                    .filter {
-                                        VietnameseTextNormalizer.matches(
-                                            "${it.title} ${it.artist} ${it.album}",
-                                            item.requestMetadata.searchQuery.orEmpty()
-                                        )
+                            item.mediaId.isBlank() -> {
+                                val voiceReq = VoicePlaybackResolver.extractFromMediaItem(item)
+                                if (voiceReq != null) {
+                                    when (val voiceRes = VoicePlaybackResolver.resolveTracksForVoiceRequest(
+                                        request = voiceReq,
+                                        trackDao = trackDao,
+                                        playerController = playerController,
+                                        settingsDataStore = app.container.settingsDataStore,
+                                        youTubeRepository = app.container.youTubeMusicRepository
+                                    )) {
+                                        is VoiceResolutionResult.Matched -> {
+                                            voiceRes.tracks.take(20).forEach { t ->
+                                                candidates += t.toBrowseMediaItem() to t
+                                            }
+                                        }
+                                        is VoiceResolutionResult.NotFound -> Unit
                                     }
-                                    .take(20)
-                                voiceMatches.forEach { t -> candidates += t.toBrowseMediaItem() to t }
+                                } else {
+                                    candidates += item to null
+                                }
                             }
                             else -> candidates += item to null
                         }

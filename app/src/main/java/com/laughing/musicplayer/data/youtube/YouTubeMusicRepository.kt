@@ -24,7 +24,10 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
 import java.net.SocketTimeoutException
+import org.schabi.newpipe.extractor.InfoItem
+import org.schabi.newpipe.extractor.ListExtractor
 import org.schabi.newpipe.extractor.NewPipe
+import org.schabi.newpipe.extractor.Page
 import org.schabi.newpipe.extractor.ServiceList
 import org.schabi.newpipe.extractor.channel.ChannelInfoItem
 import org.schabi.newpipe.extractor.downloader.Downloader
@@ -162,6 +165,26 @@ class YouTubeMusicRepository(
         }
     }
 
+    suspend fun fetchSearchSuggestions(query: String): Result<List<String>> = withContext(Dispatchers.IO) {
+        val trimmed = query.trim()
+        if (trimmed.length < 2) return@withContext Result.success(emptyList())
+        try {
+            withTimeout(SUGGESTION_TIMEOUT_MS) {
+                proxyManager.refreshHttpClient()
+                ensureInitialized()
+                val rawSuggestions = runInterruptible {
+                    ServiceList.YouTube.suggestionExtractor?.suggestionList(trimmed).orEmpty()
+                }
+                Result.success(normalizeSearchSuggestions(rawSuggestions))
+            }
+        } catch (_: TimeoutCancellationException) {
+            Result.failure(IOException("Hết thời gian tải gợi ý tìm kiếm"))
+        } catch (err: Exception) {
+            if (err is kotlinx.coroutines.CancellationException) throw err
+            Result.failure(err)
+        }
+    }
+
     suspend fun search(
         query: String,
         tab: YouTubeSearchTab
@@ -171,13 +194,14 @@ class YouTubeMusicRepository(
             logger.log("YOUTUBE", "WARN", "Tìm kiếm YouTube Music chậm, đang tự thử lại 1 lần...")
         }) {
             try {
-                withTimeout(STREAM_FETCH_TIMEOUT_MS) {
+                withTimeout(SEARCH_FETCH_TIMEOUT_MS) {
                     proxyManager.refreshHttpClient()
                     ensureInitialized()
                     val raw = runInterruptible {
                         executeSearchInternal(
                             query = query.trim(),
-                            tab = tab
+                            tab = tab,
+                            maxResults = YOUTUBE_SEARCH_MAX_RESULTS
                         )
                     }
                     val mergedTracks = mergeAndPersistTracks(raw.tracks)
@@ -185,7 +209,7 @@ class YouTubeMusicRepository(
                     Result.success(YouTubeSearchResult(tracks = mergedTracks, collections = raw.collections))
                 }
             } catch (_: TimeoutCancellationException) {
-                logger.log("YOUTUBE", "WARN", "Hết thời gian tìm kiếm YouTube (quá 7.5 giây)")
+                logger.log("YOUTUBE", "WARN", "Hết thời gian tìm kiếm YouTube (quá 15 giây)")
                 Result.failure(IOException("Hết thời gian kết nối YouTube"))
             } catch (_: SocketTimeoutException) {
                 logger.log("YOUTUBE", "WARN", "Timeout socket khi tìm YouTube")
@@ -415,7 +439,8 @@ class YouTubeMusicRepository(
     private fun executeSearchInternal(
         query: String,
         tab: YouTubeSearchTab,
-        @Suppress("UNUSED_PARAMETER") applyDurationFilter: Boolean = false
+        @Suppress("UNUSED_PARAMETER") applyDurationFilter: Boolean = false,
+        maxResults: Int = DEFAULT_SINGLE_PAGE_MAX_RESULTS
     ): YouTubeSearchResult {
         val extractor = ServiceList.YouTube.getSearchExtractor(
             query,
@@ -423,49 +448,19 @@ class YouTubeMusicRepository(
             ""
         )
         extractor.fetchPage()
-        val items = extractor.initialPage.items
-
-        val tracks = mutableListOf<Track>()
-        val collections = mutableListOf<YouTubeCollectionResult>()
-
-        items.forEach { item ->
-            when (item) {
-                is StreamInfoItem -> {
-                    if (isPlayableSearchStreamItem(item)) {
-                        tracks += mapStreamItemToTrack(item, albumName = "YouTube")
-                    }
-                }
-                is PlaylistInfoItem -> {
-                    collections += YouTubeCollectionResult(
-                        id = item.url,
-                        title = item.name.orEmpty(),
-                        subtitle = buildString {
-                            val uploader = item.uploaderName.orEmpty().trim()
-                            if (uploader.isNotBlank()) append(uploader)
-                            if (item.streamCount > 0) {
-                                if (isNotEmpty()) append(" • ")
-                                append("${item.streamCount} video")
-                            }
-                            if (isEmpty()) append("Playlist YouTube")
-                        },
-                        artworkUrl = item.thumbnails.maxByOrNull { it.width }?.url,
-                        url = item.url,
-                        kind = YouTubeSearchTab.PLAYLISTS
-                    )
-                }
-                is ChannelInfoItem -> {
-                    collections += YouTubeCollectionResult(
-                        id = item.url,
-                        title = item.name.orEmpty(),
-                        subtitle = "Kênh YouTube",
-                        artworkUrl = item.thumbnails.maxByOrNull { it.width }?.url,
-                        url = item.url,
-                        kind = YouTubeSearchTab.CHANNELS
-                    )
-                }
-            }
+        val initial = extractor.initialPage
+        val initialNext = if (maxResults > DEFAULT_SINGLE_PAGE_MAX_RESULTS && initial.hasNextPage()) {
+            initial.nextPage
+        } else {
+            null
         }
-        return YouTubeSearchResult(tracks = tracks, collections = collections)
+        return collectPaginatedSearchResults(
+            initialItems = initial.items,
+            initialNextPage = initialNext,
+            maxResults = maxResults,
+            mapStreamItem = { streamItem -> mapStreamItemToTrack(streamItem, albumName = "YouTube") },
+            fetchNextPage = { page -> extractor.getPage(page) }
+        )
     }
 
     private fun mapStreamItemToTrack(
@@ -863,11 +858,117 @@ class YouTubeMusicRepository(
 
     companion object {
         const val STREAM_FETCH_TIMEOUT_MS = 7_500L
+        const val SEARCH_FETCH_TIMEOUT_MS = 15_000L
+        const val SUGGESTION_TIMEOUT_MS = 3_500L
         const val FEED_TIMEOUT_MS = 8_000L
         const val DISCOVERY_SEARCH_TIMEOUT_MS = 4_800L
         const val MIN_ANTI_BAN_INTERVAL_MS = 1_200L
         const val RELATED_CACHE_TTL_MS = 30L * 60L * 1000L
         const val MAX_RELATED_CACHE_ENTRIES = 48
+        const val YOUTUBE_SEARCH_MAX_RESULTS = 50
+        private const val DEFAULT_SINGLE_PAGE_MAX_RESULTS = 20
+        private const val MAX_CONTINUATION_PAGES = 5
+        const val MAX_SEARCH_SUGGESTIONS = 10
+
+        internal fun normalizeSearchSuggestions(
+            raw: List<String>,
+            maxCount: Int = MAX_SEARCH_SUGGESTIONS
+        ): List<String> {
+            val seen = HashSet<String>()
+            return raw.asSequence()
+                .map { it.trim() }
+                .filter { it.isNotEmpty() && seen.add(it.lowercase()) }
+                .take(maxCount)
+                .toList()
+        }
+
+        internal fun collectPaginatedSearchResults(
+            initialItems: List<InfoItem>,
+            initialNextPage: Page?,
+            maxResults: Int = YOUTUBE_SEARCH_MAX_RESULTS,
+            mapStreamItem: (StreamInfoItem) -> Track,
+            fetchNextPage: (Page) -> ListExtractor.InfoItemsPage<InfoItem>?
+        ): YouTubeSearchResult {
+            val tracks = mutableListOf<Track>()
+            val collections = mutableListOf<YouTubeCollectionResult>()
+            val seenTrackIds = LinkedHashSet<String>()
+            val seenCollectionIds = LinkedHashSet<String>()
+
+            fun totalCollected(): Int = tracks.size + collections.size
+
+            fun appendPageItems(items: List<InfoItem>): Int {
+                var addedCount = 0
+                for (item in items) {
+                    if (totalCollected() >= maxResults) break
+                    when (item) {
+                        is StreamInfoItem -> {
+                            if (isPlayableSearchStreamItem(item)) {
+                                val mapped = mapStreamItem(item)
+                                if (seenTrackIds.add(mapped.id)) {
+                                    tracks += mapped
+                                    addedCount++
+                                }
+                            }
+                        }
+                        is PlaylistInfoItem -> {
+                            val id = item.url.orEmpty()
+                            if (id.isNotBlank() && seenCollectionIds.add(id)) {
+                                collections += YouTubeCollectionResult(
+                                    id = id,
+                                    title = item.name.orEmpty(),
+                                    subtitle = buildString {
+                                        val uploader = item.uploaderName.orEmpty().trim()
+                                        if (uploader.isNotBlank()) append(uploader)
+                                        if (item.streamCount > 0) {
+                                            if (isNotEmpty()) append(" • ")
+                                            append("${item.streamCount} video")
+                                        }
+                                        if (isEmpty()) append("Playlist YouTube")
+                                    },
+                                    artworkUrl = item.thumbnails.maxByOrNull { it.width }?.url,
+                                    url = id,
+                                    kind = YouTubeSearchTab.PLAYLISTS
+                                )
+                                addedCount++
+                            }
+                        }
+                        is ChannelInfoItem -> {
+                            val id = item.url.orEmpty()
+                            if (id.isNotBlank() && seenCollectionIds.add(id)) {
+                                collections += YouTubeCollectionResult(
+                                    id = id,
+                                    title = item.name.orEmpty(),
+                                    subtitle = "Kênh YouTube",
+                                    artworkUrl = item.thumbnails.maxByOrNull { it.width }?.url,
+                                    url = id,
+                                    kind = YouTubeSearchTab.CHANNELS
+                                )
+                                addedCount++
+                            }
+                        }
+                    }
+                }
+                return addedCount
+            }
+
+            appendPageItems(initialItems)
+
+            var nextPage = initialNextPage
+            var pagesFetched = 0
+            while (
+                totalCollected() < maxResults &&
+                nextPage != null &&
+                pagesFetched < MAX_CONTINUATION_PAGES
+            ) {
+                val pageResult = runCatching { fetchNextPage(nextPage!!) }.getOrNull() ?: break
+                val added = appendPageItems(pageResult.items)
+                if (added == 0) break
+                nextPage = if (pageResult.hasNextPage()) pageResult.nextPage else null
+                pagesFetched++
+            }
+
+            return YouTubeSearchResult(tracks = tracks, collections = collections)
+        }
 
         internal fun isPlayableSearchStreamItem(item: StreamInfoItem): Boolean {
             return !item.url.isNullOrBlank()

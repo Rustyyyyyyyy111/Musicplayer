@@ -19,7 +19,7 @@
 - **Platform-Specific / Optional Integrations**:
   - **Telegram TDLib (`arm64-v8a` only)**: Native `libtdjni.so` is filtered to `arm64-v8a` in `app/build.gradle.kts`; non-ARM64 emulators/devices do not load TDLib. `TelegramRateLimiter` is wired into TDLib components for per-account flood-wait cooldowns and circuit-breaking.
   - **Chromecast (`CastPlaybackCoordinator`)**: Uses Media3 `CastPlayer` + `MediaRouter` dynamically when Google Play Services Cast framework is available; falls back to enumerating local audio output routes and launching Android's system output switcher / Bluetooth settings.
-  - **Android Auto (`MusicLibraryService`)**: Exposes a `MediaLibraryService` browse tree (`Library`, `Playlists`, `Artists`, `Albums`, `Favorites`, `Queue`, paginated children, voice/search), live YouTube stream URL resolution in `onAddMediaItems()`, and lock-screen live lyric subtitles.
+  - **Android Auto & Google Assistant Voice (`MusicLibraryService`, `VoicePlaybackResolver`)**: Exposes a `MediaLibraryService` browse tree (`Library`, `Playlists`, `Artists`, `Albums`, `Favorites`, `Queue`, paginated children, `onPlaybackResumption`), full `MediaSession` transport/seek/shuffle/repeat sync (`DualPlayerCrossfadeController`), `MEDIA_PLAY_FROM_SEARCH` handling (`MainActivity` & `MediaSession` search extras prioritizing Offline → Telegram → YouTube), live YouTube stream URL resolution in `onAddMediaItems()`, and lock-screen live lyric subtitles.
   - **Home Screen Widgets (`Glance`)**: `MiniPlayerGlanceWidget` and `LiquidGlassPlaylistGlanceWidget` using Jetpack Glance with bounded remote artwork disk caching (`WidgetStateManager`).
 
 ---
@@ -27,7 +27,8 @@
 ## 2. Features
 
 ### Interface & Experience
-- **Apple Music-Inspired Adaptive UI (`vi-VN`)**: Switches automatically between a bottom `NavigationBar` (`< 600.dp`) and a vertically scrollable side `NavigationRail` (`>= 600.dp`) with safe-area window insets, persistent `FloatingMiniPlayer` clearance, compact landscape `SearchScreen` header/inline search controls, and a responsive `NowPlayingSheet` (single-column in portrait, two-column split with dynamic artwork/lyrics left and scrollable controls right in landscape) plus vertically scrollable modal sheets.
+- **Apple Music-Inspired Adaptive UI (`vi-VN`)**: Switches automatically between a bottom `NavigationBar` (`< 600.dp`) and a side navigation rail (`>= 600.dp`)—switching to a compact `64.dp` rail in landscape—with safe-area window insets, persistent `FloatingMiniPlayer` (`compact` in landscape with dynamic `LocalMiniPlayerBottomClearance`), compact landscape headers/filter strips/song rows across `LibraryScreen`, `ListenNowScreen`, and `SearchScreen`, and a responsive `NowPlayingSheet` (single-column in portrait, two-column split with dynamic artwork/lyrics left and scrollable controls right in landscape) while keeping portrait layout unchanged.
+- **Unified Search History & Online Autocomplete (`SearchScreen`, `SettingsDataStore`)**: Persists submitted search queries locally in DataStore (case-insensitive deduplication, newest first, max 20 entries, single-item delete & Clear All) displayed inline when the query is blank, and fetches debounced (~250ms) live query suggestions from NewPipe's `SuggestionExtractor` while typing (`>= 2` characters) without polluting search history with raw typing or temporary autocomplete lists.
 - **3 Visual Themes**:
   - **Light**: Clean light surface with `#FA243C` accent.
   - **Dark OLED**: True black (`#000000`) & `#1C1C1E` cards.
@@ -40,7 +41,7 @@
   - Supports private chats, Saved Messages, basic groups, supergroups, channels, and **Forum Topics**.
   - Progressive audio streaming via custom `tg://` `DataSource` (`TelegramAudioDataSource`) and Room delta sync checkpoints (`SyncCheckpointEntity`).
 - **Regular YouTube Audio-Only Source (`YouTubeMusicRepository`)**:
-  - Live NewPipeExtractor (`ServiceList.YouTube`) search across regular YouTube videos, `channels`, and `playlists`, plus `YouTubePlaylistDetailScreen` and mood/trending browse shelves.
+  - Live NewPipeExtractor (`ServiceList.YouTube`) search across regular YouTube videos, `channels`, and `playlists` with continuation-page pagination collecting up to **50 unique** results per search (retaining earlier pages if a later continuation page fails), plus debounced `SuggestionExtractor` autocomplete, `YouTubePlaylistDetailScreen`, and mood/trending browse shelves.
   - Optional Google/YouTube WebView login (`YouTubeAuthScreen`) with encrypted cookie persistence (`YouTubeSessionCookieManager`).
   - Automatic continuous "Up Next" queue for any YouTube track played outside an explicit playlist (fetching watch-page related streams, related Mix playlists, and diversified regular YouTube queries with session-wide deduplication), **Opus-first / M4A fallback** audio-only stream selection, and deterministic `RepeatMode.OFF` library fallback (**Local Offline first, then Telegram**) when online recommendations are exhausted or unavailable.
 - **Offline & Local Scanning (`OfflineMusicRepository`)**:
@@ -183,7 +184,7 @@ flowchart TB
     └── src/
         ├── androidTest/java/com/laughing/musicplayer/
         │   └── ExampleInstrumentedTest.kt
-        ├── test/java/com/laughing/musicplayer/    # Unit & Robolectric test suites (13 files)
+        ├── test/java/com/laughing/musicplayer/    # Unit & Robolectric test suites (14 files)
         └── main/
             ├── AndroidManifest.xml                # Permissions, services, widgets, FileProvider, Auto/Cast meta
             ├── res/
@@ -195,11 +196,12 @@ flowchart TB
             └── java/com/laughing/musicplayer/
                 ├── MainActivity.kt                # Single-activity Compose host & type-safe NavHost
                 ├── MusicPlayerApplication.kt      # Application + AppContainer manual DI graph
-                ├── audio/                         # Playback, DSP, MediaLibraryService, Cast
+                ├── audio/                         # Playback, DSP, MediaLibraryService, Voice, Cast
                 │   ├── BiquadEqAudioProcessor.kt
                 │   ├── CastPlaybackCoordinator.kt
                 │   ├── DualPlayerCrossfadeController.kt
-                │   └── MusicLibraryService.kt
+                │   ├── MusicLibraryService.kt
+                │   └── VoicePlaybackResolver.kt
                 ├── core/
                 │   ├── model/MusicModels.kt       # Domain models, enums, AudioQualityDisplay
                 │   └── util/                      # Logger, format/duplicate/ReplayGain/Vietnamese/KeyStore utils
@@ -255,9 +257,9 @@ flowchart TB
   - Runs a `250ms` position ticker emitting high-frequency `PlaybackProgress` separately from `PlaybackState` to minimize Compose recompositions, saves playback checkpoints every ~2.5 seconds to `SettingsDataStore`, and initiates equal-power crossfade (`cos`/`sin` over 20 steps) when approaching track end.
   - Includes a `7.5s` URI resolution timeout, `7.5s` buffering stall watchdog, and automatic recovery/retry handling for online/Telegram streams.
 - **DSP Pipeline (`BiquadEqAudioProcessor`)**: Dedicated `eqProcessorA` and `eqProcessorB` Media3 `AudioProcessor` instances (sharing synchronized `EqState` configuration without sharing filter delay state) supporting `ENCODING_PCM_16BIT` across 10 biquad peaking bands (`31Hz`–`16kHz`), preamp + ReplayGain/fallback loudness gain (`-4.5 dB` default fallback for YouTube Music / `-2.0 dB` for Telegram when no tag exists), and `tanh` soft-clipping protection.
-- **Media Session & Android Auto (`MusicLibraryService`)**:
-  - Hosts `MediaLibrarySession` with `LyricsForwardingPlayer` (always exposing Next/Previous transport buttons even on 1-track queues) and `LyricsMediaNotificationProvider` (replacing notification/lock-screen subtitle with live `♪ <lyric>` when enabled).
-  - Supports `NODE_PLAYLISTS`, paginated browse children, search, and asynchronous YouTube stream resolution inside `onAddMediaItems()`.
+- **Media Session & Google Assistant (`MusicLibraryService`, `VoicePlaybackResolver`)**:
+  - Hosts `MediaLibrarySession` with `LyricsForwardingPlayer` (always exposing Play/Pause, Stop, Seek, SeekForward, SeekBack, Next, Previous, Shuffle, and Repeat synced bidirectionally with `DualPlayerCrossfadeController`) and `LyricsMediaNotificationProvider` (replacing notification/lock-screen subtitle with live `♪ <lyric>` when enabled).
+  - Supports `NODE_PLAYLISTS`, paginated browse children, `onSearch` / `onGetSearchResult`, `onPlaybackResumption`, and `MEDIA_PLAY_FROM_SEARCH` voice queries (`MainActivity` intent + `MediaItem.RequestMetadata`) prioritizing Offline → Telegram library matches before falling back to YouTube audio search.
   - Handles audio focus (`USAGE_MEDIA`, `AUDIO_CONTENT_TYPE_MUSIC`, `handleAudioBecomingNoisy = true`).
 - **Home Screen Widget Artwork (`WidgetStateManager`)**: Caches remote track artwork on disk under `cacheDir/widget_artwork_cache` (24-file / 12 MB / 7-day cap, 10-minute failure cooldown, `RGB_565` downsampled to max 144 px) so Glance widgets display track covers safely without OOMs.
 - **Chromecast & Audio Routing (`CastPlaybackCoordinator`)**: Wraps `MediaRouter` callbacks and reflective Media3 `CastPlayer` / `CastContext` initialization, switching active playback between local ExoPlayer and Cast devices cleanly when available.
@@ -355,7 +357,7 @@ gradle :app:assembleRelease
 - **Verified Migration Path**: Explicit Room migrations exist for `1→2` (`bpm`), `2→3` (`telegramRemoteFileId` + duplicate Telegram cleanup + unique index), `3→4` (`public_channels` & metadata fields), `4→5` (removes deprecated `public_channels` data while preserving personal Telegram tracks), and `5→6` (`albumArtist`, `releaseYear`, `channelCount`, `audioCodec`).
 
 ### DataStore & Encrypted Storage
-- **`SettingsDataStore` (`user_settings.preferences_pb`)**: Stores theme mode, crossfade duration, EQ preset & 10 band gains, preamp, clipping protection, Auto-EQ, loudness normalization, shuffle/repeat, sleep fade-out toggle, lock-screen lyrics toggle, lyric offset, active Telegram account slot, proxy settings, cache cap, SAF tree URI, playback checkpoint (`lastTrackId`, `lastPositionMs`), and login flags.
+- **`SettingsDataStore` (`user_settings.preferences_pb`)**: Stores theme mode, crossfade duration, EQ preset & 10 band gains, preamp, clipping protection, Auto-EQ, loudness normalization, shuffle/repeat, sleep fade-out toggle, lock-screen lyrics toggle, lyric offset, active Telegram account slot, proxy settings, cache cap, SAF tree URI, playback checkpoint (`lastTrackId`, `lastPositionMs`), persistent `searchHistory` (`SEARCH_HISTORY_JSON`, max 20 deduplicated queries), and login flags.
 - **`ListeningBehaviorStore` (`listening_behavior.preferences_pb`)**: JSON-serialized behavioral signals per track (starts, completions, early skips), artist/keyword affinity, and time-of-day genre histogram (`Morning`, `Afternoon`, `Evening`, `Late Night`); resettable on demand alongside Room `playCount` / `lastPlayedEpochMs` and auto-generated smart mixes via *Cài đặt > Nhạc và phát lại > Đặt lại đề xuất & lịch sử nghe*.
 - **`SecureCredentialStore`**: Uses AndroidKeyStore (`AES/GCM/NoPadding`) via `SharedPreferences` (`music_player_secure_store`) to encrypt Telegram API credentials, proxy password, and YouTube session cookies.
 
@@ -398,12 +400,13 @@ Verified from source inspection and test execution:
 1. **Google Cast Availability**: Cast requires Google Play Services (`CastContext`). Devices without GMS fall back to local audio route inspection and Android's system output switcher.
 2. **ABI Restriction**: Only `arm64-v8a` native binaries are packaged in APKs (`ndk { abiFilters += "arm64-v8a" }`) for Telegram TDLib compatibility.
 3. **Scoped MediaStore Tag Editing Limits**: `AudioTagEditor` surfaces `RecoverableSecurityException` recovery intents on Android 10+ and caps temporary `content://` rewrites at 80 MB; complex non-standard M4A container layouts remain best-effort.
+4. **Google Assistant & Unofficial YouTube Extraction**: Assistant voice handoff behavior (`MEDIA_PLAY_FROM_SEARCH` vs lock-screen Assistant restrictions or app-disambiguation prompts) varies across Android OS / Google App / OEM builds; NewPipeExtractor search pagination (capped at 50 results) and autocomplete suggestions depend on unauthenticated YouTube endpoints and degrade gracefully offline or under rate-limiting.
 
 ---
 
 ## 16. Testing
 
-The repository includes **13 JVM / Robolectric test files** (`app/src/test/java/com/laughing/musicplayer/`, 81 tests total) and **1 instrumented test** (`app/src/androidTest/`):
+The repository includes **14 JVM / Robolectric test files** (`app/src/test/java/com/laughing/musicplayer/`, 91 tests total) and **1 instrumented test** (`app/src/androidTest/`):
 
 | Test File | Verified Coverage |
 | :--- | :--- |
@@ -419,6 +422,7 @@ The repository includes **13 JVM / Robolectric test files** (`app/src/test/java/
 | `PlaylistManagementUiRobolectricTest.kt` | End-to-end UI create, open detail, add track picker, rename, and delete flow in Library Playlists |
 | `UpgradeRegressionRobolectricTest.kt` | `TelegramRateLimiter` circuit-breaker & per-slot isolation, playlist CRUD/duplicate/reorder/cascade cleanup, offline file pruning vs SAF `SecurityException`, isolated EQ processors, async sanitized log export, `WidgetStateManager` artwork cache & cooldowns, Android Auto playlists/search/pagination/stream resolution, `ViewModel.onCleared()` controller persistence, progressive `tg://` extras, M4A offset rewriting, proxy 407/SOCKS5 scoping |
 | `MaintenanceScopeRobolectricTest.kt` | Landscape split `NowPlayingSheet` & queue sheet UI, compact landscape `SearchScreen` & query restoration across rotation, non-playlist YouTube Up Next activation & query rotation, Local→Telegram fallback ordering under `RepeatMode.OFF`, Settings personalization/history reset dialog & preservation of Favorites/user playlists/preferences |
+| `SearchVoiceAndLandscapeRobolectricTest.kt` | Compact landscape rail/mini player/Library rows vs unchanged portrait NavigationBar, DataStore persistent search history & Search UI separation from raw typing, autocomplete normalization & 2-char guard, 50-result paginated YouTube continuation & error resilience, `MEDIA_PLAY_FROM_SEARCH` manifest/intent/MediaItem parsing, Offline→Telegram→YouTube prioritization, `MusicLibraryService` transport/shuffle/repeat MediaSession sync |
 | `ExampleRobolectricTest.kt` | End-to-end navigation, Settings consolidation, `CacheManager` eviction, LRC parsing & Hangul romanization, Telegram auth UI, Room migrations `v2→v3`, `v3→v4`, `v4→v5`, `TelegramFileResolver` recovery & progressive URI resolution, timeout assertions |
 | `ExampleInstrumentedTest.kt` | Basic package context verification (`androidTest`) |
 
@@ -426,7 +430,7 @@ Run all JVM & Robolectric tests locally (no `.env` file required):
 ```bash
 gradle :app:testDebugUnitTest
 ```
-> **Verified Build & Test Status (Clean Environment Without `.env`)**: `:app:compileDebugKotlin`, `:app:compileDebugJavaWithJavac`, and `:app:assembleDebug` succeed cleanly; `:app:testDebugUnitTest` executes **81 tests across all 13 suites with 81 passing (0 failures, 0 skipped)**.
+> **Verified Build & Test Status (Clean Environment Without `.env`)**: `:app:compileDebugKotlin`, `:app:compileDebugJavaWithJavac`, and `:app:assembleDebug` succeed cleanly; `:app:testDebugUnitTest` executes **91 tests across all 14 suites with 91 passing (0 failures, 0 skipped)**.
 
 ---
 

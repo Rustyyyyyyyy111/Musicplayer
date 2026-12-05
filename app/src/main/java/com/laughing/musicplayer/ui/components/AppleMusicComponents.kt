@@ -420,18 +420,23 @@ fun ArtworkImage(
 fun AppleMusicSegmentedSwitcher(
     selectedSource: MusicSource,
     onSelect: (MusicSource) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    compact: Boolean = false
 ) {
     val colors = LocalMusicPlayerColors.current
     val sources = MusicSource.entries
     val selectedIndex = sources.indexOf(selectedSource).coerceAtLeast(0)
+    val outerHeight = if (compact) 36.dp else 44.dp
+    val outerCorner = if (compact) 18.dp else 22.dp
+    val innerHeight = if (compact) 28.dp else 36.dp
+    val innerCorner = if (compact) 14.dp else 18.dp
 
     Surface(
         modifier = modifier
             .fillMaxWidth()
-            .height(44.dp)
+            .height(outerHeight)
             .testTag("source_switcher"),
-        shape = RoundedCornerShape(22.dp),
+        shape = RoundedCornerShape(outerCorner),
         color = when (colors.themeMode) {
             ThemeMode.LIQUID_GLASS -> Color(0xC7161620)
             else -> colors.elevatedSurface
@@ -450,8 +455,8 @@ fun AppleMusicSegmentedSwitcher(
                 modifier = Modifier
                     .offset(x = indicatorOffset)
                     .width(segmentWidth)
-                    .height(36.dp),
-                shape = RoundedCornerShape(18.dp),
+                    .height(innerHeight),
+                shape = RoundedCornerShape(innerCorner),
                 color = if (colors.themeMode == ThemeMode.LIGHT) Color.White else colors.accent,
                 shadowElevation = if (colors.themeMode == ThemeMode.LIGHT) 2.dp else 0.dp
             ) {}
@@ -472,14 +477,14 @@ fun AppleMusicSegmentedSwitcher(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxSize()
-                            .clip(RoundedCornerShape(18.dp))
+                            .clip(RoundedCornerShape(innerCorner))
                             .clickable { onSelect(src) }
                             .testTag("source_tab_${src.name.lowercase()}"),
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
                             text = src.labelVi,
-                            style = MaterialTheme.typography.labelLarge,
+                            style = if (compact) MaterialTheme.typography.labelMedium else MaterialTheme.typography.labelLarge,
                             fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold,
                             color = textColor,
                             maxLines = 1,
@@ -502,13 +507,18 @@ fun FloatingMiniPlayer(
     onSkipNext: () -> Unit,
     modifier: Modifier = Modifier,
     artworkModifier: Modifier = Modifier,
-    isBuffering: Boolean = false
+    isBuffering: Boolean = false,
+    compact: Boolean = false
 ) {
     if (track == null) return
     val colors = LocalMusicPlayerColors.current
     val reducedMotion = rememberReducedMotionEnabled()
     val interactionSource = remember { MutableInteractionSource() }
-    val shape = RoundedCornerShape(22.dp)
+    val shape = RoundedCornerShape(if (compact) 16.dp else 22.dp)
+    val artSize = if (compact) 36.dp else 46.dp
+    val artCorner = if (compact) 8.dp else 11.dp
+    val verticalPadding = if (compact) 4.dp else 10.dp
+    val horizontalPadding = if (compact) 10.dp else 12.dp
 
     Surface(
         modifier = modifier
@@ -538,10 +548,10 @@ fun FloatingMiniPlayer(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                    .padding(horizontal = horizontalPadding, vertical = verticalPadding),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Box(modifier = Modifier.size(46.dp).then(artworkModifier)) {
+                Box(modifier = Modifier.size(artSize).then(artworkModifier)) {
                     AnimatedContent(
                         targetState = track,
                         contentKey = { it.id },
@@ -559,11 +569,11 @@ fun FloatingMiniPlayer(
                             artworkUri = animTrack.artworkUri,
                             contentDescription = animTrack.title,
                             modifier = Modifier.fillMaxSize(),
-                            cornerRadius = 11.dp
+                            cornerRadius = artCorner
                         )
                     }
                 }
-                Spacer(modifier = Modifier.width(12.dp))
+                Spacer(modifier = Modifier.width(if (compact) 10.dp else 12.dp))
                 AnimatedContent(
                     targetState = track,
                     contentKey = { it.id },
@@ -581,14 +591,15 @@ fun FloatingMiniPlayer(
                     Column(modifier = Modifier.fillMaxWidth()) {
                         Text(
                             text = animTrack.title,
-                            style = MaterialTheme.typography.titleMedium,
+                            style = if (compact) MaterialTheme.typography.titleSmall else MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
                             color = colors.textPrimary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
                             text = "${animTrack.artist} • ${animTrack.format.extension.uppercase()}",
-                            style = MaterialTheme.typography.bodyMedium,
+                            style = if (compact) MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyMedium,
                             color = colors.textSecondary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
@@ -619,7 +630,7 @@ fun FloatingMiniPlayer(
                         when (state) {
                             0 -> CircularProgressIndicator(
                                 modifier = Modifier
-                                    .size(22.dp)
+                                    .size(if (compact) 20.dp else 22.dp)
                                     .testTag("mini_loading_spinner"),
                                 strokeWidth = 2.5.dp,
                                 color = colors.accent
@@ -650,7 +661,7 @@ fun FloatingMiniPlayer(
             }
             LinearProgressIndicator(
                 progress = { progress.coerceIn(0f, 1f) },
-                modifier = Modifier.fillMaxWidth().height(2.5.dp),
+                modifier = Modifier.fillMaxWidth().height(if (compact) 2.dp else 2.5.dp),
                 color = colors.accent,
                 trackColor = colors.divider
             )
@@ -669,6 +680,7 @@ fun TrackRowItem(
     onDeleteLocal: () -> Unit,
     onEditGenre: (() -> Unit)? = null,
     onAddToPlaylist: (() -> Unit)? = null,
+    compact: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val colors = LocalMusicPlayerColors.current
@@ -704,24 +716,27 @@ fun TrackRowItem(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 8.dp),
+                .padding(
+                    horizontal = if (compact) 12.dp else 16.dp,
+                    vertical = if (compact) 2.dp else 8.dp
+                ),
             verticalAlignment = Alignment.CenterVertically
         ) {
             ArtworkImage(
                 artworkUri = track.artworkUri,
                 contentDescription = track.title,
-                modifier = Modifier.size(48.dp),
+                modifier = Modifier.size(if (compact) 38.dp else 48.dp),
                 cornerRadius = 8.dp
             )
             Column(
                 modifier = Modifier
                     .weight(1f)
-                    .padding(start = 12.dp, end = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp)
+                    .padding(start = if (compact) 10.dp else 12.dp, end = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(if (compact) 1.dp else 2.dp)
             ) {
                 Text(
                     text = track.title,
-                    style = MaterialTheme.typography.titleMedium,
+                    style = if (compact) MaterialTheme.typography.titleSmall else MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold,
                     color = if (isCurrent) colors.accent else colors.textPrimary,
                     maxLines = 1,
@@ -847,7 +862,7 @@ fun TrackRowItem(
         androidx.compose.material3.HorizontalDivider(
             thickness = 0.5.dp,
             color = colors.divider.copy(alpha = 0.45f),
-            modifier = Modifier.padding(start = 76.dp, end = 16.dp)
+            modifier = Modifier.padding(start = if (compact) 60.dp else 76.dp, end = if (compact) 12.dp else 16.dp)
         )
     }
 }

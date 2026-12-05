@@ -610,20 +610,31 @@ class DualPlayerCrossfadeController(
     }
 
     fun toggleShuffle() {
+        setShuffleEnabled(!_playbackState.value.shuffleEnabled)
+    }
+
+    fun setShuffleEnabled(enabled: Boolean) {
+        if (_playbackState.value.shuffleEnabled == enabled) return
+        _playbackState.value = _playbackState.value.copy(shuffleEnabled = enabled)
         scope.launch {
-            val next = !_playbackState.value.shuffleEnabled
-            settingsDataStore.setRepeatAndShuffle(_playbackState.value.repeatMode, next)
+            settingsDataStore.setRepeatAndShuffle(_playbackState.value.repeatMode, enabled)
         }
     }
 
     fun cycleRepeatMode() {
+        val next = when (_playbackState.value.repeatMode) {
+            RepeatMode.OFF -> RepeatMode.ALL
+            RepeatMode.ALL -> RepeatMode.ONE
+            RepeatMode.ONE -> RepeatMode.OFF
+        }
+        setRepeatMode(next)
+    }
+
+    fun setRepeatMode(mode: RepeatMode) {
+        if (_playbackState.value.repeatMode == mode) return
+        _playbackState.value = _playbackState.value.copy(repeatMode = mode)
         scope.launch {
-            val next = when (_playbackState.value.repeatMode) {
-                RepeatMode.OFF -> RepeatMode.ALL
-                RepeatMode.ALL -> RepeatMode.ONE
-                RepeatMode.ONE -> RepeatMode.OFF
-            }
-            settingsDataStore.setRepeatAndShuffle(next, _playbackState.value.shuffleEnabled)
+            settingsDataStore.setRepeatAndShuffle(mode, _playbackState.value.shuffleEnabled)
         }
     }
 

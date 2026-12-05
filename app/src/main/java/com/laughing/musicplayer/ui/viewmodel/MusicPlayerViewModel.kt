@@ -16,6 +16,9 @@ import com.laughing.musicplayer.MusicPlayerApplication
 import com.laughing.musicplayer.audio.CastUiState
 import com.laughing.musicplayer.audio.PlaybackProgress
 import com.laughing.musicplayer.audio.PlaybackState
+import com.laughing.musicplayer.audio.VoicePlaybackRequest
+import com.laughing.musicplayer.audio.VoicePlaybackResolver
+import com.laughing.musicplayer.audio.VoiceResolutionResult
 import com.laughing.musicplayer.core.model.ActivityLogItem
 import com.laughing.musicplayer.core.model.AlbumGroup
 import com.laughing.musicplayer.core.model.ArtistGroup
@@ -98,7 +101,10 @@ data class UnifiedSearchUiState(
     val youtubeTracks: List<Track> = emptyList(),
     val youtubeCollections: List<YouTubeCollectionResult> = emptyList(),
     val isSearchingYouTube: Boolean = false,
-    val youtubeError: String? = null
+    val youtubeError: String? = null,
+    val searchHistory: List<String> = emptyList(),
+    val searchSuggestions: List<String> = emptyList(),
+    val isLoadingSuggestions: Boolean = false
 )
 
 data class YouTubeExploreUiState(
@@ -292,6 +298,7 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
     private val _searchYouTubeSubTab = MutableStateFlow(YouTubeSearchTab.VIDEOS)
     private val _manualSearchPulse = MutableSharedFlow<Int>(extraBufferCapacity = 8)
     private val manualPulseCounter = AtomicInteger(0)
+    private val _suggestionsDismissed = MutableStateFlow(false)
 
     private var exploreJob: Job? = null
     private var moodJob: Job? = null
@@ -377,13 +384,50 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
         val pulseId: Int
     )
 
+    private data class SearchSuggestionsBatch(
+        val query: String = "",
+        val items: List<String> = emptyList(),
+        val isLoading: Boolean = false
+    )
+
+    @OptIn(FlowPreview::class, ExperimentalCoroutinesApi::class)
+    private val _searchSuggestionsState: StateFlow<SearchSuggestionsBatch> = _searchQuery
+        .map { it.trim() }
+        .distinctUntilChanged()
+        .debounce(250L)
+        .flatMapLatest { trimmed ->
+            if (trimmed.length < 2) {
+                flow { emit(SearchSuggestionsBatch(query = trimmed)) }
+            } else {
+                flow {
+                    emit(SearchSuggestionsBatch(query = trimmed, isLoading = true))
+                    val result = container.youTubeMusicRepository.fetchSearchSuggestions(trimmed)
+                    emit(
+                        SearchSuggestionsBatch(
+                            query = trimmed,
+                            items = result.getOrDefault(emptyList()),
+                            isLoading = false
+                        )
+                    )
+                }
+            }
+        }
+        .flowOn(Dispatchers.IO)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), SearchSuggestionsBatch())
+
     val unifiedSearchState: StateFlow<UnifiedSearchUiState> = combine(
-        _searchQuery,
-        _searchTab,
-        _searchYouTubeSubTab,
-        allTracks,
-        _youtubeAsyncResults
-    ) { query, tab, ytSubTab, tracks, ytRes ->
+        combine(_searchQuery, _searchTab, _searchYouTubeSubTab) { query, tab, ytSubTab ->
+            Triple(query, tab, ytSubTab)
+        },
+        combine(allTracks, _youtubeAsyncResults) { tracks, ytRes -> tracks to ytRes },
+        combine(
+            preferences.map { it.searchHistory }.distinctUntilChanged(),
+            _searchSuggestionsState,
+            _suggestionsDismissed
+        ) { history, suggestionBatch, dismissed ->
+            Triple(history, suggestionBatch, dismissed)
+        }
+    ) { (query, tab, ytSubTab), (tracks, ytRes), (history, suggestionBatch, dismissed) ->
         val trimmed = query.trim()
         val liveById = tracks.associateBy { it.id }
         val offline = tracks.filter { t ->
@@ -394,6 +438,14 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
             t.source == MusicSource.TELEGRAM &&
                 (trimmed.isEmpty() || matchesSearchQuery(t, trimmed))
         }
+        val canShowSuggestions = !dismissed && trimmed.length >= 2
+        val activeSuggestions = if (canShowSuggestions && suggestionBatch.query == trimmed) {
+            suggestionBatch.items
+        } else {
+            emptyList()
+        }
+        val loadingSuggestions = canShowSuggestions &&
+            (suggestionBatch.query != trimmed || suggestionBatch.isLoading)
         UnifiedSearchUiState(
             query = query,
             activeTab = tab,
@@ -403,7 +455,10 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
             youtubeTracks = ytRes.tracks.map { liveById[it.id] ?: it },
             youtubeCollections = ytRes.collections,
             isSearchingYouTube = ytRes.isSearching,
-            youtubeError = ytRes.errorMessage
+            youtubeError = ytRes.errorMessage,
+            searchHistory = history,
+            searchSuggestions = activeSuggestions,
+            isLoadingSuggestions = loadingSuggestions
         )
     }
         .flowOn(Dispatchers.Default)
@@ -1032,6 +1087,46 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
+    fun handleVoicePlayFromSearch(request: VoicePlaybackRequest) {
+        viewModelScope.launch {
+            val res = withContext(Dispatchers.IO) {
+                VoicePlaybackResolver.resolveTracksForVoiceRequest(
+                    request = request,
+                    trackDao = trackDao,
+                    playerController = container.playerController,
+                    settingsDataStore = container.settingsDataStore,
+                    youTubeRepository = container.youTubeMusicRepository
+                )
+            }
+            val effectiveQuery = request.effectiveQuery
+            when (res) {
+                is VoiceResolutionResult.Matched -> {
+                    val primary = res.tracks.first()
+                    if (effectiveQuery.isNotBlank()) {
+                        container.settingsDataStore.recordSearchQuery(effectiveQuery)
+                    }
+                    playTrack(primary, res.tracks)
+                    postToast(
+                        if (effectiveQuery.isNotBlank()) {
+                            "Đang phát '${primary.title}' (${res.matchedSourceLabel})"
+                        } else {
+                            "Tiếp tục phát '${primary.title}'"
+                        }
+                    )
+                }
+                is VoiceResolutionResult.NotFound -> {
+                    postToast(
+                        if (effectiveQuery.isNotBlank()) {
+                            "Không tìm thấy bài hát phù hợp cho '$effectiveQuery'"
+                        } else {
+                            "Thư viện chưa có bài hát để phát"
+                        }
+                    )
+                }
+            }
+        }
+    }
+
     fun setSleepTimer(minutes: Int) = setSleepTimerMinutes(minutes)
 
     fun setSleepTimerMinutes(minutes: Int) {
@@ -1399,6 +1494,9 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
 
     // Unified Search & YouTube Music
     fun updateSearchQuery(query: String) {
+        if (_searchQuery.value != query) {
+            _suggestionsDismissed.value = false
+        }
         _searchQuery.value = query
         _youtubeState.value = _youtubeState.value.copy(query = query)
     }
@@ -1415,9 +1513,39 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
-    fun submitUnifiedSearch() {
-        if (_searchQuery.value.trim().length >= 2) {
+    fun submitUnifiedSearch(explicitQuery: String? = null) {
+        if (explicitQuery != null) {
+            _searchQuery.value = explicitQuery
+            _youtubeState.value = _youtubeState.value.copy(query = explicitQuery)
+        }
+        val trimmed = _searchQuery.value.trim()
+        if (trimmed.isEmpty()) return
+        _suggestionsDismissed.value = true
+        viewModelScope.launch {
+            container.settingsDataStore.recordSearchQuery(trimmed)
+        }
+        if (trimmed.length >= 2) {
             _manualSearchPulse.tryEmit(manualPulseCounter.incrementAndGet())
+        }
+    }
+
+    fun selectSearchSuggestion(suggestion: String) {
+        submitUnifiedSearch(suggestion)
+    }
+
+    fun selectSearchHistoryItem(query: String) {
+        submitUnifiedSearch(query)
+    }
+
+    fun removeSearchHistoryItem(query: String) {
+        viewModelScope.launch {
+            container.settingsDataStore.removeSearchHistoryItem(query)
+        }
+    }
+
+    fun clearSearchHistory() {
+        viewModelScope.launch {
+            container.settingsDataStore.clearSearchHistory()
         }
     }
 

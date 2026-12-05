@@ -317,23 +317,30 @@ fun LibraryScreen(
             .testTag("library_screen")
     ) {
         val isLandscape = maxWidth >= 600.dp
+        val isCompactLandscape = maxWidth > maxHeight && maxHeight < 560.dp
 
         Column(modifier = Modifier.fillMaxSize()) {
             Column(
                 modifier = Modifier.padding(
-                    horizontal = 16.dp,
-                    vertical = if (isLandscape) 6.dp else 10.dp
+                    horizontal = if (isCompactLandscape) 12.dp else 16.dp,
+                    vertical = if (isCompactLandscape) 2.dp else if (isLandscape) 6.dp else 10.dp
                 ),
-                verticalArrangement = Arrangement.spacedBy(if (isLandscape) 8.dp else 12.dp)
+                verticalArrangement = Arrangement.spacedBy(
+                    if (isCompactLandscape) 2.dp else if (isLandscape) 8.dp else 12.dp
+                )
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(if (isCompactLandscape) 8.dp else 12.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
                         text = "Thư viện",
-                        style = if (isLandscape) MaterialTheme.typography.headlineLarge else MaterialTheme.typography.displayLarge,
+                        style = when {
+                            isCompactLandscape -> MaterialTheme.typography.titleLarge
+                            isLandscape -> MaterialTheme.typography.headlineLarge
+                            else -> MaterialTheme.typography.displayLarge
+                        },
                         fontWeight = FontWeight.Bold,
                         color = colors.textPrimary,
                         maxLines = 1
@@ -349,6 +356,7 @@ fun LibraryScreen(
                                 selectedPlaylistId = null
                                 viewModel.selectLibrarySource(it)
                             },
+                            compact = isCompactLandscape,
                             modifier = Modifier
                                 .weight(1f)
                                 .widthIn(max = 460.dp)
@@ -385,7 +393,12 @@ fun LibraryScreen(
                                 Button(
                                     onClick = onOpenSearch,
                                     colors = ButtonDefaults.buttonColors(containerColor = colors.accent),
-                                    shape = RoundedCornerShape(16.dp)
+                                    shape = RoundedCornerShape(16.dp),
+                                    contentPadding = if (isCompactLandscape) {
+                                        PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                                    } else {
+                                        ButtonDefaults.ContentPadding
+                                    }
                                 ) {
                                     Text("Tìm YouTube", maxLines = 1, softWrap = false)
                                 }
@@ -396,6 +409,11 @@ fun LibraryScreen(
                                     enabled = !offlineScanState.isScanning,
                                     colors = ButtonDefaults.buttonColors(containerColor = colors.accent),
                                     shape = RoundedCornerShape(16.dp),
+                                    contentPadding = if (isCompactLandscape) {
+                                        PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                                    } else {
+                                        ButtonDefaults.ContentPadding
+                                    },
                                     modifier = Modifier.testTag("offline_header_scan_btn")
                                 ) {
                                     Icon(Icons.Filled.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -474,7 +492,7 @@ fun LibraryScreen(
 
                     // Category Pills
                     LazyRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(if (isCompactLandscape) 6.dp else 8.dp),
                         modifier = Modifier.testTag("library_category_row")
                     ) {
                         items(LibraryTabOption.entries) { cat ->
@@ -482,7 +500,16 @@ fun LibraryScreen(
                             FilterChip(
                                 selected = selected,
                                 onClick = { setActiveCategory(cat) },
-                                label = { Text(cat.labelVi) },
+                                label = {
+                                    Text(
+                                        text = cat.labelVi,
+                                        style = if (isCompactLandscape) {
+                                            MaterialTheme.typography.labelMedium
+                                        } else {
+                                            MaterialTheme.typography.labelLarge
+                                        }
+                                    )
+                                },
                                 colors = appleFilterChipColors(),
                                 border = appleFilterChipBorder(selected),
                                 modifier = Modifier.testTag("lib_cat_${cat.name.lowercase()}")
@@ -567,7 +594,7 @@ fun LibraryScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .testTag("library_content_list"),
-            contentPadding = PaddingValues(top = 4.dp, bottom = bottomClearance),
+            contentPadding = PaddingValues(top = if (isCompactLandscape) 0.dp else 4.dp, bottom = bottomClearance),
             verticalArrangement = Arrangement.spacedBy(0.dp)
         ) {
             if (isFilteringLocally) {
@@ -637,6 +664,7 @@ fun LibraryScreen(
                             onDeleteLocal = { viewModel.deleteLocalTrackOnly(track) },
                             onEditGenre = { editingGenreTrack = track },
                             onAddToPlaylist = { addToPlaylistTarget = track },
+                            compact = isCompactLandscape,
                             modifier = Modifier.animateItem()
                         )
                     }
@@ -652,7 +680,8 @@ fun LibraryScreen(
                         onAddToQueue = { viewModel.addToQueueNext(track) },
                         onDeleteLocal = { viewModel.deleteLocalTrackOnly(track) },
                         onEditGenre = { editingGenreTrack = track },
-                        onAddToPlaylist = { addToPlaylistTarget = track }
+                        onAddToPlaylist = { addToPlaylistTarget = track },
+                        compact = isCompactLandscape
                     )
                 }
             } else if (selectedAlbumName != null) {
@@ -666,7 +695,8 @@ fun LibraryScreen(
                         onAddToQueue = { viewModel.addToQueueNext(track) },
                         onDeleteLocal = { viewModel.deleteLocalTrackOnly(track) },
                         onEditGenre = { editingGenreTrack = track },
-                        onAddToPlaylist = { addToPlaylistTarget = track }
+                        onAddToPlaylist = { addToPlaylistTarget = track },
+                        compact = isCompactLandscape
                     )
                 }
             } else if (selectedGenre != null) {
@@ -680,7 +710,8 @@ fun LibraryScreen(
                         onAddToQueue = { viewModel.addToQueueNext(track) },
                         onDeleteLocal = { viewModel.deleteLocalTrackOnly(track) },
                         onEditGenre = { editingGenreTrack = track },
-                        onAddToPlaylist = { addToPlaylistTarget = track }
+                        onAddToPlaylist = { addToPlaylistTarget = track },
+                        compact = isCompactLandscape
                     )
                 }
             } else if (selectedSmartPlaylist != null) {
@@ -714,7 +745,8 @@ fun LibraryScreen(
                             onAddToQueue = { viewModel.addToQueueNext(track) },
                             onDeleteLocal = { viewModel.deleteLocalTrackOnly(track) },
                             onEditGenre = { editingGenreTrack = track },
-                            onAddToPlaylist = { addToPlaylistTarget = track }
+                            onAddToPlaylist = { addToPlaylistTarget = track },
+                            compact = isCompactLandscape
                         )
                     }
                 }
@@ -853,7 +885,8 @@ fun LibraryScreen(
                                 onAddToQueue = { viewModel.addToQueueNext(track) },
                                 onDeleteLocal = { viewModel.deleteLocalTrackOnly(track) },
                                 onEditGenre = { editingGenreTrack = track },
-                                onAddToPlaylist = { addToPlaylistTarget = track }
+                                onAddToPlaylist = { addToPlaylistTarget = track },
+                                compact = isCompactLandscape
                             )
                             Row(
                                 modifier = Modifier
@@ -931,6 +964,7 @@ fun LibraryScreen(
                                     onDeleteLocal = { viewModel.deleteLocalTrackOnly(track) },
                                     onEditGenre = { editingGenreTrack = track },
                                     onAddToPlaylist = { addToPlaylistTarget = track },
+                                    compact = isCompactLandscape,
                                     modifier = Modifier.animateItem()
                                 )
                             }
@@ -1257,7 +1291,8 @@ fun LibraryScreen(
                                 onAddToQueue = { viewModel.addToQueueNext(track) },
                                 onDeleteLocal = { viewModel.deleteLocalTrackOnly(track) },
                                 onEditGenre = { editingGenreTrack = track },
-                                onAddToPlaylist = { addToPlaylistTarget = track }
+                                onAddToPlaylist = { addToPlaylistTarget = track },
+                                compact = isCompactLandscape
                             )
                         }
                     }
@@ -1273,7 +1308,8 @@ fun LibraryScreen(
                                 onAddToQueue = { viewModel.addToQueueNext(track) },
                                 onDeleteLocal = { viewModel.deleteLocalTrackOnly(track) },
                                 onEditGenre = { editingGenreTrack = track },
-                                onAddToPlaylist = { addToPlaylistTarget = track }
+                                onAddToPlaylist = { addToPlaylistTarget = track },
+                                compact = isCompactLandscape
                             )
                         }
                     }
@@ -1289,7 +1325,8 @@ fun LibraryScreen(
                                 onAddToQueue = { viewModel.addToQueueNext(track) },
                                 onDeleteLocal = { viewModel.deleteLocalTrackOnly(track) },
                                 onEditGenre = { editingGenreTrack = track },
-                                onAddToPlaylist = { addToPlaylistTarget = track }
+                                onAddToPlaylist = { addToPlaylistTarget = track },
+                                compact = isCompactLandscape
                             )
                         }
                     }

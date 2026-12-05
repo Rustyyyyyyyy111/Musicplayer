@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -23,11 +24,15 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.CallMade
 import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
@@ -37,6 +42,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -108,8 +114,7 @@ fun SearchScreen(
                     text = spoken,
                     selection = TextRange(spoken.length)
                 )
-                viewModel.updateSearchQuery(spoken)
-                viewModel.submitUnifiedSearch()
+                viewModel.submitUnifiedSearch(spoken)
             }
         }
     }
@@ -200,16 +205,16 @@ fun SearchScreen(
             .testTag("search_screen")
     ) {
         val isLandscape = maxWidth >= 600.dp || (maxWidth > maxHeight && maxHeight < 520.dp)
-        val isCompactHeight = isLandscape && maxHeight < 500.dp
+        val isCompactHeight = maxWidth > maxHeight && maxHeight < 560.dp
 
         Column(modifier = Modifier.fillMaxSize()) {
             Column(
                 modifier = Modifier.padding(
-                    horizontal = 16.dp,
-                    vertical = if (isCompactHeight) 4.dp else if (isLandscape) 6.dp else 10.dp
+                    horizontal = if (isCompactHeight) 12.dp else 16.dp,
+                    vertical = if (isCompactHeight) 2.dp else if (isLandscape) 6.dp else 10.dp
                 ),
                 verticalArrangement = Arrangement.spacedBy(
-                    if (isCompactHeight) 6.dp else if (isLandscape) 8.dp else 12.dp
+                    if (isCompactHeight) 4.dp else if (isLandscape) 8.dp else 12.dp
                 )
             ) {
                 Row(
@@ -220,7 +225,7 @@ fun SearchScreen(
                     Text(
                         text = if (showExploreFeed) "Khám phá" else "Tìm kiếm",
                         style = when {
-                            isCompactHeight -> MaterialTheme.typography.headlineSmall
+                            isCompactHeight -> MaterialTheme.typography.titleLarge
                             isLandscape -> MaterialTheme.typography.headlineLarge
                             else -> MaterialTheme.typography.displayLarge
                         },
@@ -242,6 +247,11 @@ fun SearchScreen(
                                 },
                                 colors = ButtonDefaults.buttonColors(containerColor = colors.accent),
                                 shape = RoundedCornerShape(14.dp),
+                                contentPadding = if (isCompactHeight) {
+                                    PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                                } else {
+                                    ButtonDefaults.ContentPadding
+                                },
                                 modifier = Modifier.testTag("yt_search_submit")
                             ) {
                                 Text("Tìm", maxLines = 1, softWrap = false)
@@ -269,7 +279,7 @@ fun SearchScreen(
 
                 // Unified Search Tabs: [Tất cả] | [Thư viện Offline] | [Telegram] | [YouTube Music]
                 LazyRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(if (isCompactHeight) 6.dp else 8.dp),
                     modifier = Modifier.testTag("unified_search_tabs")
                 ) {
                     items(UnifiedSearchTab.entries) { tab ->
@@ -284,7 +294,14 @@ fun SearchScreen(
                                     UnifiedSearchTab.YOUTUBE_MUSIC -> if (searchState.youtubeTracks.isNotEmpty() && !isQueryBlank) " (${searchState.youtubeTracks.size})" else ""
                                     UnifiedSearchTab.ALL -> ""
                                 }
-                                Text("${tab.labelVi}$countSuffix")
+                                Text(
+                                    text = "${tab.labelVi}$countSuffix",
+                                    style = if (isCompactHeight) {
+                                        MaterialTheme.typography.labelMedium
+                                    } else {
+                                        MaterialTheme.typography.labelLarge
+                                    }
+                                )
                             },
                             colors = appleFilterChipColors(),
                             border = appleFilterChipBorder(selected),
@@ -305,14 +322,23 @@ fun SearchScreen(
                     ) {
                         LazyRow(
                             modifier = Modifier.weight(1f),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            horizontalArrangement = Arrangement.spacedBy(if (isCompactHeight) 6.dp else 8.dp)
                         ) {
                             items(YouTubeSearchTab.entries) { subTab ->
                                 val selectedSub = searchState.youtubeSubTab == subTab
                                 FilterChip(
                                     selected = selectedSub,
                                     onClick = { viewModel.selectSearchYouTubeSubTab(subTab) },
-                                    label = { Text(subTab.labelVi) },
+                                    label = {
+                                        Text(
+                                            text = subTab.labelVi,
+                                            style = if (isCompactHeight) {
+                                                MaterialTheme.typography.labelMedium
+                                            } else {
+                                                MaterialTheme.typography.labelLarge
+                                            }
+                                        )
+                                    },
                                     colors = appleFilterChipColors(),
                                     border = appleFilterChipBorder(selectedSub)
                                 )
@@ -340,9 +366,43 @@ fun SearchScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .testTag(if (showExploreFeed) "explore_feed_list" else "search_results_list"),
-                contentPadding = PaddingValues(top = 4.dp, bottom = bottomClearance),
+                contentPadding = PaddingValues(top = if (isCompactHeight) 0.dp else 4.dp, bottom = bottomClearance),
                 verticalArrangement = Arrangement.spacedBy(0.dp)
             ) {
+                if (isQueryBlank && searchState.searchHistory.isNotEmpty()) {
+                    item(key = "search_history_section") {
+                        SearchHistorySection(
+                            history = searchState.searchHistory,
+                            compact = isCompactHeight,
+                            onSelectQuery = { entry ->
+                                textFieldValue = TextFieldValue(
+                                    text = entry,
+                                    selection = TextRange(entry.length)
+                                )
+                                viewModel.selectSearchHistoryItem(entry)
+                            },
+                            onRemoveQuery = { entry -> viewModel.removeSearchHistoryItem(entry) },
+                            onClearAll = { viewModel.clearSearchHistory() }
+                        )
+                    }
+                }
+
+                if (!isQueryBlank && (searchState.isLoadingSuggestions || searchState.searchSuggestions.isNotEmpty())) {
+                    item(key = "search_suggestions_section") {
+                        SearchSuggestionsSection(
+                            suggestions = searchState.searchSuggestions,
+                            isLoading = searchState.isLoadingSuggestions,
+                            compact = isCompactHeight,
+                            onSelectSuggestion = { suggestion ->
+                                textFieldValue = TextFieldValue(
+                                    text = suggestion,
+                                    selection = TextRange(suggestion.length)
+                                )
+                                viewModel.selectSearchSuggestion(suggestion)
+                            }
+                        )
+                    }
+                }
                 if (showExploreFeed) {
                     item(key = "explore_moods_header") {
                         ExploreSectionHeader(
@@ -418,6 +478,7 @@ fun SearchScreen(
                                     currentTrackId = playback.currentTrack?.id,
                                     queueContext = exploreState.moodTracks,
                                     viewModel = viewModel,
+                                    compact = isCompactHeight,
                                     modifier = Modifier.animateItem()
                                 )
                             }
@@ -447,7 +508,7 @@ fun SearchScreen(
 
                     if (exploreState.featuredPlaylists.isNotEmpty()) {
                         item(key = "explore_playlists_header") {
-                            ExploreSectionHeader(title = "Playlist nổi bật")
+                            ExploreSectionHeader(title = "Playlist nổi bật", compact = isCompactHeight)
                         }
                         item(key = "explore_playlists_row") {
                             ExploreCollectionRow(
@@ -459,7 +520,7 @@ fun SearchScreen(
 
                     if (exploreState.newReleases.isNotEmpty()) {
                         item(key = "explore_releases_header") {
-                            ExploreSectionHeader(title = "Phát hành mới")
+                            ExploreSectionHeader(title = "Phát hành mới", compact = isCompactHeight)
                         }
                         item(key = "explore_releases_row") {
                             ExploreCollectionRow(
@@ -474,6 +535,7 @@ fun SearchScreen(
                             ExploreSectionHeader(
                                 title = "Bảng xếp hạng",
                                 actionLabel = "Phát tất cả",
+                                compact = isCompactHeight,
                                 onAction = {
                                     viewModel.playTrack(exploreState.chartTracks.first(), exploreState.chartTracks)
                                 }
@@ -485,6 +547,7 @@ fun SearchScreen(
                                 currentTrackId = playback.currentTrack?.id,
                                 queueContext = exploreState.chartTracks,
                                 viewModel = viewModel,
+                                compact = isCompactHeight,
                                 modifier = Modifier.animateItem()
                             )
                         }
@@ -495,6 +558,7 @@ fun SearchScreen(
                             ExploreSectionHeader(
                                 title = "Thịnh hành",
                                 actionLabel = "Phát tất cả",
+                                compact = isCompactHeight,
                                 onAction = {
                                     viewModel.playTrack(exploreState.trendingTracks.first(), exploreState.trendingTracks)
                                 }
@@ -506,6 +570,7 @@ fun SearchScreen(
                                 currentTrackId = playback.currentTrack?.id,
                                 queueContext = exploreState.trendingTracks,
                                 viewModel = viewModel,
+                                compact = isCompactHeight,
                                 modifier = Modifier.animateItem()
                             )
                         }
@@ -523,7 +588,8 @@ fun SearchScreen(
                     item(key = "header_offline") {
                         SearchGroupHeader(
                             title = "Thư viện Offline",
-                            count = searchState.offlineResults.size
+                            count = searchState.offlineResults.size,
+                            compact = isCompactHeight
                         )
                     }
                     items(searchState.offlineResults, key = { "off_${it.id}" }) { track ->
@@ -532,6 +598,7 @@ fun SearchScreen(
                             currentTrackId = playback.currentTrack?.id,
                             queueContext = searchState.offlineResults,
                             viewModel = viewModel,
+                            compact = isCompactHeight,
                             modifier = Modifier.animateItem()
                         )
                     }
@@ -541,7 +608,8 @@ fun SearchScreen(
                     item(key = "header_telegram") {
                         SearchGroupHeader(
                             title = "Telegram",
-                            count = searchState.telegramResults.size
+                            count = searchState.telegramResults.size,
+                            compact = isCompactHeight
                         )
                     }
                     items(searchState.telegramResults, key = { "tg_${it.id}" }) { track ->
@@ -550,6 +618,7 @@ fun SearchScreen(
                             currentTrackId = playback.currentTrack?.id,
                             queueContext = searchState.telegramResults,
                             viewModel = viewModel,
+                            compact = isCompactHeight,
                             modifier = Modifier.animateItem()
                         )
                     }
@@ -582,7 +651,8 @@ fun SearchScreen(
                         item(key = "header_youtube") {
                             SearchGroupHeader(
                                 title = "YouTube",
-                                count = searchState.youtubeTracks.size
+                                count = searchState.youtubeTracks.size,
+                                compact = isCompactHeight
                             )
                         }
                         items(searchState.youtubeTracks, key = { "yt_${it.id}" }) { track ->
@@ -592,6 +662,7 @@ fun SearchScreen(
                                 queueContext = searchState.youtubeTracks,
                                 viewModel = viewModel,
                                 onPlayOverride = { viewModel.playYouTubeSearchRadio(track) },
+                                compact = isCompactHeight,
                                 modifier = Modifier.animateItem()
                             )
                         }
@@ -665,19 +736,25 @@ fun SearchScreen(
 private fun ExploreSectionHeader(
     title: String,
     actionLabel: String? = null,
+    compact: Boolean = false,
     onAction: (() -> Unit)? = null
 ) {
     val colors = LocalMusicPlayerColors.current
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = 16.dp, end = 12.dp, top = 14.dp, bottom = 6.dp),
+            .padding(
+                start = if (compact) 12.dp else 16.dp,
+                end = 12.dp,
+                top = if (compact) 6.dp else 14.dp,
+                bottom = if (compact) 2.dp else 6.dp
+            ),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(
             text = title,
-            style = MaterialTheme.typography.titleLarge,
+            style = if (compact) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge,
             fontWeight = FontWeight.Bold,
             color = colors.textPrimary
         )
@@ -795,12 +872,207 @@ private fun ExploreErrorCard(
 }
 
 @Composable
-private fun SearchGroupHeader(title: String, count: Int) {
+private fun SearchHistorySection(
+    history: List<String>,
+    compact: Boolean,
+    onSelectQuery: (String) -> Unit,
+    onRemoveQuery: (String) -> Unit,
+    onClearAll: () -> Unit
+) {
+    val colors = LocalMusicPlayerColors.current
+    AppleCard(
+        cornerRadius = 18.dp,
+        modifier = Modifier
+            .padding(
+                horizontal = if (compact) 12.dp else 16.dp,
+                vertical = if (compact) 4.dp else 6.dp
+            )
+            .testTag("search_history_section")
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 14.dp, end = 8.dp, top = if (compact) 4.dp else 8.dp, bottom = 2.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.History,
+                        contentDescription = null,
+                        tint = colors.accent,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = "Tìm kiếm gần đây",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = colors.textPrimary
+                    )
+                }
+                TextButton(
+                    onClick = onClearAll,
+                    modifier = Modifier.testTag("search_history_clear_all")
+                ) {
+                    Text("Xóa tất cả", color = colors.accent, style = MaterialTheme.typography.labelLarge)
+                }
+            }
+            history.forEachIndexed { index, entry ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .clickable { onSelectQuery(entry) }
+                        .padding(start = 14.dp, end = 4.dp)
+                        .testTag("search_history_item_$index"),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.History,
+                        contentDescription = null,
+                        tint = colors.textSecondary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Text(
+                        text = entry,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    IconButton(
+                        onClick = { onRemoveQuery(entry) },
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("search_history_delete_$index")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Close,
+                            contentDescription = "Xóa '$entry' khỏi lịch sử",
+                            tint = colors.textSecondary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+                if (index < history.lastIndex) {
+                    HorizontalDivider(
+                        thickness = 0.5.dp,
+                        color = colors.divider.copy(alpha = 0.45f),
+                        modifier = Modifier.padding(horizontal = 14.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SearchSuggestionsSection(
+    suggestions: List<String>,
+    isLoading: Boolean,
+    compact: Boolean,
+    onSelectSuggestion: (String) -> Unit
+) {
+    val colors = LocalMusicPlayerColors.current
+    AppleCard(
+        cornerRadius = 18.dp,
+        modifier = Modifier
+            .padding(
+                horizontal = if (compact) 12.dp else 16.dp,
+                vertical = if (compact) 4.dp else 6.dp
+            )
+            .testTag("search_suggestions_section")
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = if (compact) 6.dp else 8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Gợi ý tìm kiếm",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = colors.textPrimary
+                )
+                if (isLoading) {
+                    CircularProgressIndicator(
+                        color = colors.accent,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier
+                            .size(16.dp)
+                            .testTag("search_suggestions_loading")
+                    )
+                }
+            }
+            suggestions.forEachIndexed { index, suggestion ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .clickable { onSelectSuggestion(suggestion) }
+                        .padding(horizontal = 14.dp, vertical = if (compact) 4.dp else 6.dp)
+                        .testTag("search_suggestion_item_$index"),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Search,
+                        contentDescription = null,
+                        tint = colors.textSecondary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Text(
+                        text = suggestion,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.CallMade,
+                        contentDescription = null,
+                        tint = colors.textSecondary,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+                if (index < suggestions.lastIndex) {
+                    HorizontalDivider(
+                        thickness = 0.5.dp,
+                        color = colors.divider.copy(alpha = 0.45f),
+                        modifier = Modifier.padding(horizontal = 14.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SearchGroupHeader(
+    title: String,
+    count: Int,
+    compact: Boolean = false
+) {
     val colors = LocalMusicPlayerColors.current
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 4.dp),
+            .padding(
+                start = if (compact) 12.dp else 16.dp,
+                end = if (compact) 12.dp else 16.dp,
+                top = if (compact) 6.dp else 12.dp,
+                bottom = if (compact) 2.dp else 4.dp
+            ),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -825,6 +1097,7 @@ private fun UnifiedTrackRow(
     queueContext: List<Track>,
     viewModel: MusicPlayerViewModel,
     onPlayOverride: (() -> Unit)? = null,
+    compact: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     var showAddToPlaylist by remember { mutableStateOf(false) }
@@ -838,6 +1111,7 @@ private fun UnifiedTrackRow(
         onAddToQueue = { viewModel.addToQueueNext(track) },
         onDeleteLocal = { viewModel.deleteLocalTrackOnly(track) },
         onAddToPlaylist = { showAddToPlaylist = true },
+        compact = compact,
         modifier = modifier
     )
 

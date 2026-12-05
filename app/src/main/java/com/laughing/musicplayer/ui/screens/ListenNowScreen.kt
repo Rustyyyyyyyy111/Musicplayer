@@ -97,6 +97,7 @@ fun ListenNowScreen(viewModel: MusicPlayerViewModel) {
             .testTag("listen_now_screen")
     ) {
         val isWideLandscape = maxWidth >= 600.dp
+        val isCompactHeight = maxHeight < 560.dp
 
         if (isWideLandscape) {
             Column(modifier = Modifier.fillMaxSize()) {
@@ -192,6 +193,7 @@ fun ListenNowScreen(viewModel: MusicPlayerViewModel) {
                                     onAddToQueue = { viewModel.addToQueueNext(track) },
                                     onDeleteLocal = { viewModel.deleteLocalTrackOnly(track) },
                                     onAddToPlaylist = { addToPlaylistTarget = track },
+                                    compact = isCompactHeight,
                                     modifier = Modifier.animateItem()
                                 )
                             }

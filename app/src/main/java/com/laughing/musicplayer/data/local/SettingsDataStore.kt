@@ -86,7 +86,8 @@ data class UserPreferences(
     val lastTelegramAutoSyncEpochMs: Long = 0L,
     val sleepFadeOutEnabled: Boolean = true,
     val scannedFolderUris: Set<String> = emptySet(),
-    val hasCompletedPermissionsOnboarding: Boolean = false
+    val hasCompletedPermissionsOnboarding: Boolean = false,
+    val searchHistory: List<String> = emptyList()
 )
 
 class SettingsDataStore(
@@ -128,6 +129,7 @@ class SettingsDataStore(
         val SLEEP_FADEOUT_ENABLED = booleanPreferencesKey("sleep_fadeout_enabled")
         val SCANNED_FOLDER_URIS = stringSetPreferencesKey("scanned_folder_uris")
         val PERMISSIONS_ONBOARDING_COMPLETED = booleanPreferencesKey("permissions_onboarding_completed")
+        val SEARCH_HISTORY_JSON = stringPreferencesKey("search_history_json")
     }
 
     private val onboardingPrefs by lazy {
@@ -193,7 +195,8 @@ class SettingsDataStore(
             sleepFadeOutEnabled = prefs[Keys.SLEEP_FADEOUT_ENABLED] ?: true,
             scannedFolderUris = prefs[Keys.SCANNED_FOLDER_URIS] ?: emptySet(),
             hasCompletedPermissionsOnboarding = prefs[Keys.PERMISSIONS_ONBOARDING_COMPLETED]
-                ?: isPermissionsOnboardingCompletedSync()
+                ?: isPermissionsOnboardingCompletedSync(),
+            searchHistory = parseSearchHistoryJson(prefs[Keys.SEARCH_HISTORY_JSON])
         )
     }
 
@@ -313,6 +316,81 @@ class SettingsDataStore(
         markPermissionsOnboardingCompletedSync(completed)
         dataStore.edit {
             it[Keys.PERMISSIONS_ONBOARDING_COMPLETED] = completed
+        }
+    }
+
+    suspend fun recordSearchQuery(query: String) {
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) return
+        dataStore.edit { prefs ->
+            val current = parseSearchHistoryJson(prefs[Keys.SEARCH_HISTORY_JSON])
+            val updated = addSearchHistoryEntry(current, trimmed, MAX_SEARCH_HISTORY)
+            prefs[Keys.SEARCH_HISTORY_JSON] = serializeSearchHistoryJson(updated)
+        }
+    }
+
+    suspend fun removeSearchHistoryItem(query: String) {
+        dataStore.edit { prefs ->
+            val current = parseSearchHistoryJson(prefs[Keys.SEARCH_HISTORY_JSON])
+            val updated = removeSearchHistoryEntry(current, query)
+            if (updated.isEmpty()) {
+                prefs.remove(Keys.SEARCH_HISTORY_JSON)
+            } else {
+                prefs[Keys.SEARCH_HISTORY_JSON] = serializeSearchHistoryJson(updated)
+            }
+        }
+    }
+
+    suspend fun clearSearchHistory() {
+        dataStore.edit { prefs ->
+            prefs.remove(Keys.SEARCH_HISTORY_JSON)
+        }
+    }
+
+    companion object {
+        const val MAX_SEARCH_HISTORY = 20
+
+        internal fun addSearchHistoryEntry(
+            current: List<String>,
+            rawQuery: String,
+            maxEntries: Int = MAX_SEARCH_HISTORY
+        ): List<String> {
+            val trimmed = rawQuery.trim()
+            if (trimmed.isEmpty()) return current
+            val filtered = current.filterNot { it.equals(trimmed, ignoreCase = true) }
+            return (listOf(trimmed) + filtered).take(maxEntries)
+        }
+
+        internal fun removeSearchHistoryEntry(
+            current: List<String>,
+            rawQuery: String
+        ): List<String> {
+            val trimmed = rawQuery.trim()
+            if (trimmed.isEmpty()) return current
+            return current.filterNot { it.equals(trimmed, ignoreCase = true) }
+        }
+
+        internal fun parseSearchHistoryJson(raw: String?): List<String> {
+            if (raw.isNullOrBlank()) return emptyList()
+            return runCatching {
+                val arr = org.json.JSONArray(raw)
+                val seen = HashSet<String>()
+                buildList {
+                    for (i in 0 until arr.length()) {
+                        val item = arr.optString(i).trim()
+                        if (item.isNotEmpty() && seen.add(item.lowercase())) {
+                            add(item)
+                        }
+                        if (size >= MAX_SEARCH_HISTORY) break
+                    }
+                }
+            }.getOrDefault(emptyList())
+        }
+
+        internal fun serializeSearchHistoryJson(entries: List<String>): String {
+            val arr = org.json.JSONArray()
+            entries.take(MAX_SEARCH_HISTORY).forEach { arr.put(it) }
+            return arr.toString()
         }
     }
 }

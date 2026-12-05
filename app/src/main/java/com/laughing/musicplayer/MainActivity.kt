@@ -18,24 +18,33 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.LibraryMusic
@@ -43,6 +52,7 @@ import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarDefaults
 import androidx.compose.material3.NavigationBarItem
@@ -53,6 +63,7 @@ import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -66,13 +77,20 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -83,6 +101,8 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
+import com.laughing.musicplayer.audio.VoicePlaybackRequest
+import com.laughing.musicplayer.audio.VoicePlaybackResolver
 import com.laughing.musicplayer.core.model.TelegramChatType
 import com.laughing.musicplayer.core.model.ThemeMode
 import com.laughing.musicplayer.core.model.UnifiedSearchTab
@@ -143,13 +163,22 @@ private data class BottomNavTab(
 
 class MainActivity : ComponentActivity() {
     private var widgetTrackTrigger by mutableStateOf<Pair<Long, String>?>(null)
+    private var voicePlayTrigger by mutableStateOf<Pair<Long, VoicePlaybackRequest>?>(null)
+
+    private fun captureIncomingIntent(incoming: Intent?) {
+        incoming ?: return
+        incoming.getStringExtra("widget_play_track_id")?.takeIf { it.isNotBlank() }?.let { id ->
+            widgetTrackTrigger = System.nanoTime() to id
+        }
+        VoicePlaybackResolver.extractFromIntent(incoming)?.let { voiceReq ->
+            voicePlayTrigger = System.nanoTime() to voiceReq
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        intent?.getStringExtra("widget_play_track_id")?.takeIf { it.isNotBlank() }?.let { id ->
-            widgetTrackTrigger = System.nanoTime() to id
-        }
+        captureIncomingIntent(intent)
         setContent {
             val vm: MusicPlayerViewModel = viewModel(
                 factory = remember(application) {
@@ -167,6 +196,13 @@ class MainActivity : ComponentActivity() {
                     widgetTrackTrigger = null
                 }
             }
+            LaunchedEffect(voicePlayTrigger) {
+                val voiceReq = voicePlayTrigger?.second
+                if (voiceReq != null) {
+                    vm.handleVoicePlayFromSearch(voiceReq)
+                    voicePlayTrigger = null
+                }
+            }
             MusicPlayerRoot(viewModel = vm)
         }
     }
@@ -174,9 +210,7 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        intent.getStringExtra("widget_play_track_id")?.takeIf { it.isNotBlank() }?.let { id ->
-            widgetTrackTrigger = System.nanoTime() to id
-        }
+        captureIncomingIntent(intent)
     }
 }
 
@@ -235,6 +269,8 @@ fun MusicPlayerRoot(viewModel: MusicPlayerViewModel) {
         ) {
             BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                     val useNavRail = maxWidth >= 600.dp && !isCarMode
+                    val isLandscapeLayout = maxWidth > maxHeight
+                    val isCompactLandscape = isLandscapeLayout && maxHeight < 560.dp
                     val density = LocalDensity.current
                     val isMiniPlayerVisible = playback.currentTrack != null && !showNowPlaying && !isCarMode
                     var miniPlayerOverlayHeightPx by remember { mutableIntStateOf(0) }
@@ -248,11 +284,11 @@ fun MusicPlayerRoot(viewModel: MusicPlayerViewModel) {
                         val effectiveOverlayDp = if (miniPlayerOverlayHeightPx > 0) {
                             measuredMiniOverlayDp
                         } else {
-                            84.dp + navBarBottomInsetDp
+                            (if (isLandscapeLayout) 58.dp else 84.dp) + navBarBottomInsetDp
                         }
-                        effectiveOverlayDp + 14.dp
+                        effectiveOverlayDp + if (isLandscapeLayout) 8.dp else 14.dp
                     } else {
-                        navBarBottomInsetDp + 16.dp
+                        navBarBottomInsetDp + if (isCompactLandscape) 8.dp else 16.dp
                     }
 
                     val unselectedNavContentColor = if (colors.themeMode == ThemeMode.LIQUID_GLASS) {
@@ -263,7 +299,87 @@ fun MusicPlayerRoot(viewModel: MusicPlayerViewModel) {
                     val selectedNavLabelColor = if (colors.isDark) Color.White else colors.accent
 
                     Row(modifier = Modifier.fillMaxSize()) {
-                        if (useNavRail) {
+                        if (useNavRail && isLandscapeLayout) {
+                            Surface(
+                                color = colors.navBarSurface,
+                                modifier = Modifier
+                                    .fillMaxHeight()
+                                    .windowInsetsPadding(
+                                        WindowInsets.safeDrawing.only(
+                                            WindowInsetsSides.Vertical + WindowInsetsSides.Start
+                                        )
+                                    )
+                                    .width(64.dp)
+                                    .testTag("compact_landscape_nav_rail")
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxHeight()
+                                        .verticalScroll(rememberScrollState())
+                                        .padding(vertical = 4.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    primaryTabs.forEach { tab ->
+                                        val isTabSelected = when (tab.route) {
+                                            is ListenNowRoute -> currentDestination?.hasRoute<ListenNowRoute>() == true
+                                            is LibraryRoute -> currentDestination?.hasRoute<LibraryRoute>() == true
+                                            is SearchRoute -> currentDestination?.hasRoute<SearchRoute>() == true
+                                            is SettingsRoute -> currentDestination?.hasRoute<SettingsRoute>() == true
+                                            else -> false
+                                        }
+                                        val iconScale by animateFloatAsState(
+                                            targetValue = if (isTabSelected && !reducedMotion) 1.06f else 1.0f,
+                                            animationSpec = tween(
+                                                durationMillis = if (reducedMotion) 0 else AppleMotion.ICON_DURATION_MS,
+                                                easing = AppleMotion.EaseOut
+                                            ),
+                                            label = "compact_rail_icon_scale"
+                                        )
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .heightIn(min = 50.dp)
+                                                .clip(RoundedCornerShape(12.dp))
+                                                .semantics { selected = isTabSelected }
+                                                .clickable(role = Role.Tab) { navigateTopTab(tab.route) }
+                                                .padding(horizontal = 4.dp, vertical = 4.dp)
+                                                .testTag(tab.testTag),
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            verticalArrangement = Arrangement.Center
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(width = 44.dp, height = 26.dp)
+                                                    .clip(RoundedCornerShape(13.dp))
+                                                    .background(
+                                                        if (isTabSelected) colors.accent else Color.Transparent
+                                                    ),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Icon(
+                                                    tab.icon,
+                                                    contentDescription = tab.label,
+                                                    tint = if (isTabSelected) Color.White else unselectedNavContentColor,
+                                                    modifier = Modifier
+                                                        .size(20.dp)
+                                                        .scale(iconScale)
+                                                )
+                                            }
+                                            Spacer(modifier = Modifier.height(2.dp))
+                                            Text(
+                                                text = tab.label,
+                                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                                fontWeight = if (isTabSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                                color = if (isTabSelected) selectedNavLabelColor else unselectedNavContentColor,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        } else if (useNavRail) {
                             NavigationRail(
                                 containerColor = colors.navBarSurface,
                                 windowInsets = WindowInsets(0, 0, 0, 0),
@@ -606,7 +722,13 @@ fun MusicPlayerRoot(viewModel: MusicPlayerViewModel) {
                                             .fillMaxWidth()
                                             .onSizeChanged { miniPlayerOverlayHeightPx = it.height }
                                             .then(if (useNavRail) Modifier.navigationBarsPadding() else Modifier)
-                                            .padding(bottom = if (useNavRail) 10.dp else 8.dp),
+                                            .padding(
+                                                bottom = if (useNavRail) {
+                                                    if (isLandscapeLayout) 4.dp else 10.dp
+                                                } else {
+                                                    8.dp
+                                                }
+                                            ),
                                         contentAlignment = Alignment.Center
                                     ) {
                                         MiniPlayerProgressHost(
@@ -617,6 +739,7 @@ fun MusicPlayerRoot(viewModel: MusicPlayerViewModel) {
                                             fallbackDurationMs = playback.durationMs,
                                             onTap = { showNowPlaying = true },
                                             artworkModifier = Modifier,
+                                            compact = isLandscapeLayout,
                                             modifier = Modifier.widthIn(max = 680.dp)
                                         )
                                     }
@@ -683,6 +806,7 @@ private fun MiniPlayerProgressHost(
     fallbackDurationMs: Long,
     onTap: () -> Unit,
     artworkModifier: Modifier,
+    compact: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val progressState by viewModel.playbackProgress.collectAsStateWithLifecycle()
@@ -701,6 +825,7 @@ private fun MiniPlayerProgressHost(
         onTogglePlayPause = { viewModel.togglePlayPause() },
         onSkipNext = { viewModel.skipNext() },
         artworkModifier = artworkModifier,
+        compact = compact,
         modifier = modifier
     )
 }
