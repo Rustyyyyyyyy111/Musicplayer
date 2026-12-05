@@ -1,10 +1,12 @@
 package com.laughing.musicplayer.ui.theme
 
 import androidx.compose.material3.Typography
+import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.unit.sp
 import com.laughing.musicplayer.R
 
@@ -21,6 +23,14 @@ val BodyFontFamily = FontFamily(
     Font(R.font.be_vietnam_pro, FontWeight.SemiBold),
     Font(R.font.be_vietnam_pro, FontWeight.Bold),
 )
+
+private val TrimmedLineHeightStyle = LineHeightStyle(
+    alignment = LineHeightStyle.Alignment.Center,
+    trim = LineHeightStyle.Trim.Both
+)
+
+@Suppress("DEPRECATION")
+private val TrimmedPlatformTextStyle = PlatformTextStyle(includeFontPadding = false)
 
 val AppleMusicTypography = Typography(
     displayLarge = TextStyle(
@@ -57,6 +67,14 @@ val AppleMusicTypography = Typography(
         fontSize = 16.sp,
         lineHeight = 22.sp
     ),
+    titleSmall = TextStyle(
+        fontFamily = BodyFontFamily,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 14.sp,
+        lineHeight = 18.sp,
+        platformStyle = TrimmedPlatformTextStyle,
+        lineHeightStyle = TrimmedLineHeightStyle
+    ),
     bodyLarge = TextStyle(
         fontFamily = BodyFontFamily,
         fontWeight = FontWeight.Normal,
@@ -68,6 +86,14 @@ val AppleMusicTypography = Typography(
         fontWeight = FontWeight.Normal,
         fontSize = 14.sp,
         lineHeight = 20.sp
+    ),
+    bodySmall = TextStyle(
+        fontFamily = BodyFontFamily,
+        fontWeight = FontWeight.Normal,
+        fontSize = 12.sp,
+        lineHeight = 15.sp,
+        platformStyle = TrimmedPlatformTextStyle,
+        lineHeightStyle = TrimmedLineHeightStyle
     ),
     labelLarge = TextStyle(
         fontFamily = BodyFontFamily,

@@ -8,17 +8,25 @@ import android.os.Bundle
 import android.os.Looper
 import android.provider.MediaStore
 import androidx.compose.foundation.layout.Box
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.unit.dp
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
@@ -39,8 +47,12 @@ import com.laughing.musicplayer.core.util.VietnameseTextNormalizer
 import com.laughing.musicplayer.data.local.SettingsDataStore
 import com.laughing.musicplayer.data.local.toEntity
 import com.laughing.musicplayer.data.youtube.YouTubeMusicRepository
+import com.laughing.musicplayer.ui.components.AutoCollapsingVinylMiniPlayer
 import com.laughing.musicplayer.ui.components.FloatingMiniPlayer
-import com.laughing.musicplayer.ui.screens.LibraryScreen
+import com.laughing.musicplayer.ui.components.MINI_PLAYER_VINYL_SIZE
+import com.laughing.musicplayer.ui.components.MiniPlayerCollapseState
+import com.laughing.musicplayer.ui.components.TrackRowItem
+import com.laughing.musicplayer.ui.components.rememberMiniPlayerCollapseState
 import com.laughing.musicplayer.ui.screens.SearchScreen
 import com.laughing.musicplayer.ui.theme.MusicPlayerTheme
 import com.laughing.musicplayer.ui.viewmodel.MusicPlayerViewModel
@@ -144,13 +156,23 @@ class SearchVoiceAndLandscapeRobolectricTest {
         val railBounds = composeRule.onNodeWithTag("compact_landscape_nav_rail")
             .assertIsDisplayed()
             .getBoundsInRoot()
+        val railWidth = railBounds.right - railBounds.left
         assertTrue(
-            "Expected compact landscape nav rail width <= 72.dp, got ${railBounds.right - railBounds.left}",
-            (railBounds.right - railBounds.left) <= 72.dp
+            "Expected icon-only landscape nav rail width ~56.dp (<= 60.dp), got $railWidth",
+            railWidth in 52.dp..60.dp
         )
-
-        composeRule.onNodeWithTag("nav_listen_now").assertIsDisplayed()
-        composeRule.onNodeWithTag("nav_library").assertIsDisplayed().performClick()
+        // Icon-only rail hides visible text labels while keeping accessible TalkBack descriptions
+        assertEquals(
+            0,
+            composeRule.onAllNodesWithText("Thư viện").fetchSemanticsNodes().size
+        )
+        composeRule.onNodeWithTag("nav_listen_now")
+            .assertIsDisplayed()
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.ContentDescription, listOf("Nghe nhạc")))
+        composeRule.onNodeWithTag("nav_library")
+            .assertIsDisplayed()
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.ContentDescription, listOf("Thư viện")))
+            .performClick()
         composeRule.waitForIdle()
 
         composeRule.onNodeWithTag("library_screen").assertIsDisplayed()
@@ -225,6 +247,239 @@ class SearchVoiceAndLandscapeRobolectricTest {
             "Compact MiniPlayer ($compactHeightPx px) must be shorter than portrait MiniPlayer ($regularHeightPx px)",
             compactHeightPx in 1 until regularHeightPx
         )
+    }
+
+    @Test
+    @Config(sdk = [36], qualifiers = "w412dp-h915dp-port")
+    fun autoCollapsingMiniPlayerCollapsesOnInactivityAndExpandsOnFirstTapThenOpensPlayerOnSecondTap() {
+        val app = ApplicationProvider.getApplicationContext<Application>() as MusicPlayerApplication
+        val tracks = listOf(sampleTrack("vinyl_flow_1", "Vinyl Track", "Vinyl Artist"))
+        runBlocking {
+            app.container.settingsDataStore.markPermissionsOnboardingCompletedSync(true)
+            app.container.database.trackDao().upsertTracks(
+                tracks.map { it.toEntity(VietnameseTextNormalizer.normalize("${it.title} ${it.artist}")) }
+            )
+            app.container.playerController.playQueue(tracks, 0)
+        }
+        val vm = MusicPlayerViewModel(app)
+
+        composeRule.setContent {
+            MusicPlayerRoot(viewModel = vm, miniPlayerInactivityTimeoutMs = 1_500L)
+        }
+
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("floating_mini_player").assertIsDisplayed()
+        assertEquals(0, composeRule.onAllNodesWithTag("floating_mini_player_vinyl").fetchSemanticsNodes().size)
+
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule.onAllNodesWithTag("floating_mini_player_vinyl").fetchSemanticsNodes().isNotEmpty()
+        }
+        val discBounds = composeRule.onNodeWithTag("floating_mini_player_vinyl")
+            .assertIsDisplayed()
+            .getBoundsInRoot()
+        val discWidth = discBounds.right - discBounds.left
+        val discHeight = discBounds.bottom - discBounds.top
+        assertTrue("Expected ~54dp vinyl disc width, got $discWidth", discWidth in 50.dp..58.dp)
+        assertTrue("Expected ~54dp vinyl disc height, got $discHeight", discHeight in 50.dp..58.dp)
+        assertEquals(0, composeRule.onAllNodesWithTag("floating_mini_player").fetchSemanticsNodes().size)
+
+        // First tap expands the horizontal Mini Player bar without jumping directly to NowPlayingSheet
+        composeRule.onNodeWithTag("floating_mini_player_vinyl").performClick()
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule.onAllNodesWithTag("floating_mini_player").fetchSemanticsNodes().isNotEmpty()
+        }
+        assertEquals(0, composeRule.onAllNodesWithTag("now_playing_play_pause").fetchSemanticsNodes().size)
+
+        // Second tap on expanded Mini Player opens NowPlayingSheet
+        composeRule.onNodeWithTag("floating_mini_player").performClick()
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule.onAllNodesWithTag("now_playing_play_pause").fetchSemanticsNodes().isNotEmpty()
+        }
+    }
+
+    @Test
+    @Config(sdk = [36], qualifiers = "w840dp-h412dp-land")
+    fun scrollingLibraryListImmediatelyCollapsesExpandedMiniPlayerIntoVinylDisc() {
+        val app = ApplicationProvider.getApplicationContext<Application>() as MusicPlayerApplication
+        val tracks = (1..12).map { idx ->
+            sampleTrack("scroll_col_$idx", "Scroll Track $idx", "Artist $idx")
+        }
+        runBlocking {
+            app.container.settingsDataStore.markPermissionsOnboardingCompletedSync(true)
+            app.container.database.trackDao().upsertTracks(
+                tracks.map { it.toEntity(VietnameseTextNormalizer.normalize("${it.title} ${it.artist}")) }
+            )
+            app.container.playerController.playQueue(tracks, 0)
+        }
+        val vm = MusicPlayerViewModel(app)
+        vm.selectLibrarySource(MusicSource.OFFLINE)
+
+        composeRule.setContent {
+            MusicPlayerRoot(viewModel = vm, miniPlayerInactivityTimeoutMs = 30_000L)
+        }
+
+        composeRule.onNodeWithTag("nav_library").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("floating_mini_player").assertIsDisplayed()
+
+        composeRule.onNodeWithTag("library_content_list").performTouchInput {
+            swipeUp()
+        }
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule.onAllNodesWithTag("floating_mini_player_vinyl").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithTag("floating_mini_player_vinyl").assertIsDisplayed()
+    }
+
+    @Test
+    fun vinylRotationAdvancesWhilePlayingAndPreservesAngleOnPauseWithoutSnappingToZero() {
+        var currentTrackId by mutableStateOf("rot_track_1")
+        var isPlaying by mutableStateOf(true)
+        var capturedState: MiniPlayerCollapseState? = null
+        val track = sampleTrack("rot_track_1", "Spinning Song", "DJ Spin")
+
+        composeRule.mainClock.autoAdvance = false
+        composeRule.setContent {
+            MusicPlayerTheme(themeMode = ThemeMode.DARK) {
+                val state = rememberMiniPlayerCollapseState(
+                    currentTrackId = currentTrackId,
+                    isPlaying = isPlaying,
+                    isNowPlayingOpen = false,
+                    inactivityTimeoutMs = 30_000L
+                )
+                capturedState = state
+                AutoCollapsingVinylMiniPlayer(
+                    track = track,
+                    isPlaying = isPlaying,
+                    progress = 0.5f,
+                    collapseState = state,
+                    onOpenNowPlaying = {},
+                    onTogglePlayPause = {},
+                    onSkipNext = {},
+                    compact = true
+                )
+            }
+        }
+
+        composeRule.mainClock.advanceTimeByFrame()
+        composeRule.waitForIdle()
+        composeRule.runOnIdle {
+            capturedState?.collapseNow()
+        }
+        composeRule.mainClock.advanceTimeByFrame()
+        repeat(20) {
+            composeRule.mainClock.advanceTimeBy(60)
+            composeRule.waitForIdle()
+        }
+        val angleWhilePlaying = capturedState!!.currentRotationDegrees
+        assertTrue("Expected rotation > 20 deg while playing, got $angleWhilePlaying", angleWhilePlaying > 20f)
+        assertTrue("Expected rotation < 360 deg, got $angleWhilePlaying", angleWhilePlaying < 360f)
+
+        // Pause playback: rotation angle must freeze cleanly without snapping back to 0f
+        composeRule.runOnIdle { isPlaying = false }
+        composeRule.mainClock.advanceTimeByFrame()
+        composeRule.waitForIdle()
+        repeat(8) {
+            composeRule.mainClock.advanceTimeBy(60)
+            composeRule.waitForIdle()
+        }
+        val pausedAngle = capturedState!!.currentRotationDegrees
+        assertTrue(
+            "Expected paused angle ($pausedAngle) to stay close to $angleWhilePlaying (not reset to 0)",
+            kotlin.math.abs(pausedAngle - angleWhilePlaying) < 5f && pausedAngle > 20f
+        )
+
+        // Resume playback: continues forward from pausedAngle instead of restarting from 0f
+        composeRule.runOnIdle { isPlaying = true }
+        composeRule.mainClock.advanceTimeByFrame()
+        composeRule.waitForIdle()
+        repeat(12) {
+            composeRule.mainClock.advanceTimeBy(60)
+            composeRule.waitForIdle()
+        }
+        val resumedAngle = capturedState!!.currentRotationDegrees
+        assertTrue(
+            "Expected resumed angle ($resumedAngle) to advance from pausedAngle ($pausedAngle)",
+            resumedAngle > pausedAngle + 5f
+        )
+
+        // Switching to a new track auto-expands the bar when not scrolling
+        composeRule.runOnIdle { currentTrackId = "rot_track_2" }
+        composeRule.mainClock.advanceTimeByFrame()
+        composeRule.waitForIdle()
+        assertTrue(capturedState!!.isExpanded)
+    }
+
+    @Test
+    @Config(sdk = [36], qualifiers = "w840dp-h412dp-land")
+    fun compactTrackRowDensityMeasuresBetween52And56DpWithAccessibleActionTargets() {
+        val track = sampleTrack("compact_row_1", "Compact Song Title", "Artist Name")
+        composeRule.setContent {
+            MusicPlayerTheme(themeMode = ThemeMode.DARK) {
+                TrackRowItem(
+                    track = track,
+                    isCurrent = false,
+                    onPlay = {},
+                    onToggleFavorite = {},
+                    onDownload = {},
+                    onAddToQueue = {},
+                    onDeleteLocal = {},
+                    compact = true
+                )
+            }
+        }
+
+        composeRule.waitForIdle()
+        val rowBounds = composeRule.onNodeWithTag("track_row_compact_row_1")
+            .assertIsDisplayed()
+            .getBoundsInRoot()
+        val rowHeight = rowBounds.bottom - rowBounds.top
+        assertTrue(
+            "Expected compact TrackRowItem height in 52..58dp, got $rowHeight",
+            rowHeight in 52.dp..58.dp
+        )
+        val menuBounds = composeRule.onNodeWithTag("track_menu_compact_row_1")
+            .assertIsDisplayed()
+            .getBoundsInRoot()
+        assertTrue((menuBounds.right - menuBounds.left) >= 48.dp)
+        assertTrue((menuBounds.bottom - menuBounds.top) >= 48.dp)
+    }
+
+    @Test
+    @Config(sdk = [36], qualifiers = "w840dp-h412dp-land")
+    fun searchScreenPinsCompactSearchBarAnd30DpSourceChipStripAboveScrollingList() {
+        val app = ApplicationProvider.getApplicationContext<Application>() as MusicPlayerApplication
+        val vm = MusicPlayerViewModel(app)
+
+        composeRule.setContent {
+            MusicPlayerTheme(themeMode = ThemeMode.DARK) {
+                SearchScreen(viewModel = vm)
+            }
+        }
+
+        composeRule.waitForIdle()
+        val searchInputBounds = composeRule.onNodeWithTag("search_input")
+            .assertIsDisplayed()
+            .getBoundsInRoot()
+        val inputHeight = searchInputBounds.bottom - searchInputBounds.top
+        assertTrue("Expected slim search input height <= 48.dp, got $inputHeight", inputHeight <= 48.dp)
+
+        val chipBounds = composeRule.onNodeWithTag("search_tab_all")
+            .assertIsDisplayed()
+            .getBoundsInRoot()
+        val chipHeight = chipBounds.bottom - chipBounds.top
+        assertTrue("Expected compact source chip height <= 34.dp, got $chipHeight", chipHeight <= 34.dp)
+
+        composeRule.onNodeWithTag("search_input").performTextInput("Lofi")
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("search_results_list").performTouchInput {
+            swipeUp()
+        }
+        composeRule.waitForIdle()
+        // Pinned header and source chips remain visible on screen while list scrolls
+        composeRule.onNodeWithTag("search_input").assertIsDisplayed()
+        composeRule.onNodeWithTag("unified_search_tabs").assertIsDisplayed()
+        assertEquals(MINI_PLAYER_VINYL_SIZE, 54.dp)
     }
 
     // -------------------------------------------------------------------------

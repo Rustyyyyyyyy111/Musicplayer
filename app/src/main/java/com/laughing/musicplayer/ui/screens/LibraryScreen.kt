@@ -65,6 +65,7 @@ import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -72,6 +73,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -491,29 +493,37 @@ fun LibraryScreen(
                     }
 
                     // Category Pills
-                    LazyRow(
-                        horizontalArrangement = Arrangement.spacedBy(if (isCompactLandscape) 6.dp else 8.dp),
-                        modifier = Modifier.testTag("library_category_row")
+                    CompositionLocalProvider(
+                        LocalMinimumInteractiveComponentSize provides if (isCompactLandscape) 32.dp else 48.dp
                     ) {
-                        items(LibraryTabOption.entries) { cat ->
-                            val selected = cat == activeCategory
-                            FilterChip(
-                                selected = selected,
-                                onClick = { setActiveCategory(cat) },
-                                label = {
-                                    Text(
-                                        text = cat.labelVi,
-                                        style = if (isCompactLandscape) {
-                                            MaterialTheme.typography.labelMedium
-                                        } else {
-                                            MaterialTheme.typography.labelLarge
-                                        }
-                                    )
-                                },
-                                colors = appleFilterChipColors(),
-                                border = appleFilterChipBorder(selected),
-                                modifier = Modifier.testTag("lib_cat_${cat.name.lowercase()}")
-                            )
+                        LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(if (isCompactLandscape) 6.dp else 8.dp),
+                            modifier = Modifier.testTag("library_category_row")
+                        ) {
+                            items(LibraryTabOption.entries) { cat ->
+                                val selected = cat == activeCategory
+                                FilterChip(
+                                    selected = selected,
+                                    onClick = { setActiveCategory(cat) },
+                                    label = {
+                                        Text(
+                                            text = cat.labelVi,
+                                            style = if (isCompactLandscape) {
+                                                MaterialTheme.typography.labelMedium
+                                            } else {
+                                                MaterialTheme.typography.labelLarge
+                                            },
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    },
+                                    colors = appleFilterChipColors(),
+                                    border = appleFilterChipBorder(selected),
+                                    modifier = Modifier
+                                        .then(if (isCompactLandscape) Modifier.height(30.dp) else Modifier)
+                                        .testTag("lib_cat_${cat.name.lowercase()}")
+                                )
+                            }
                         }
                     }
                 }

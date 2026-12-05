@@ -8,6 +8,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -25,14 +26,12 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.only
@@ -41,7 +40,6 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -52,7 +50,6 @@ import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarDefaults
 import androidx.compose.material3.NavigationBarItem
@@ -81,16 +78,15 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -109,9 +105,14 @@ import com.laughing.musicplayer.core.model.UnifiedSearchTab
 import com.laughing.musicplayer.data.youtube.YouTubeCollectionResult
 import com.laughing.musicplayer.data.youtube.YouTubeSearchTab
 import com.laughing.musicplayer.ui.components.AppleMusicSurfaceBackground
+import com.laughing.musicplayer.ui.components.AutoCollapsingVinylMiniPlayer
 import com.laughing.musicplayer.ui.components.FirstLaunchPermissionsDialog
-import com.laughing.musicplayer.ui.components.FloatingMiniPlayer
 import com.laughing.musicplayer.ui.components.LocalMiniPlayerBottomClearance
+import com.laughing.musicplayer.ui.components.LocalMiniPlayerCollapseState
+import com.laughing.musicplayer.ui.components.MINI_PLAYER_INACTIVITY_TIMEOUT_MS
+import com.laughing.musicplayer.ui.components.MINI_PLAYER_VINYL_SIZE
+import com.laughing.musicplayer.ui.components.MiniPlayerCollapseState
+import com.laughing.musicplayer.ui.components.rememberMiniPlayerCollapseState
 import com.laughing.musicplayer.ui.screens.ActivityLogsScreen
 import com.laughing.musicplayer.ui.screens.CarModeScreen
 import com.laughing.musicplayer.ui.screens.DownloadsManagerScreen
@@ -215,7 +216,10 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-fun MusicPlayerRoot(viewModel: MusicPlayerViewModel) {
+fun MusicPlayerRoot(
+    viewModel: MusicPlayerViewModel,
+    miniPlayerInactivityTimeoutMs: Long = MINI_PLAYER_INACTIVITY_TIMEOUT_MS
+) {
     val prefs by viewModel.preferences.collectAsStateWithLifecycle()
     val playback by viewModel.playbackState.collectAsStateWithLifecycle()
     val liquidPalette by viewModel.liquidGlassPalette.collectAsStateWithLifecycle()
@@ -272,7 +276,17 @@ fun MusicPlayerRoot(viewModel: MusicPlayerViewModel) {
                     val isLandscapeLayout = maxWidth > maxHeight
                     val isCompactLandscape = isLandscapeLayout && maxHeight < 560.dp
                     val density = LocalDensity.current
-                    val isMiniPlayerVisible = playback.currentTrack != null && !showNowPlaying && !isCarMode
+                    val isImeVisible = WindowInsets.ime.getBottom(density) > 0
+                    val miniPlayerCollapseState = rememberMiniPlayerCollapseState(
+                        currentTrackId = playback.currentTrack?.id,
+                        isPlaying = playback.isPlaying,
+                        isNowPlayingOpen = showNowPlaying,
+                        inactivityTimeoutMs = miniPlayerInactivityTimeoutMs
+                    )
+                    val isMiniPlayerVisible = playback.currentTrack != null &&
+                        !showNowPlaying &&
+                        !isCarMode &&
+                        !isImeVisible
                     var miniPlayerOverlayHeightPx by remember { mutableIntStateOf(0) }
                     val navBarBottomInsetDp = if (useNavRail && !isCarMode) {
                         with(density) { WindowInsets.navigationBars.getBottom(density).toDp() }
@@ -280,16 +294,23 @@ fun MusicPlayerRoot(viewModel: MusicPlayerViewModel) {
                         0.dp
                     }
                     val measuredMiniOverlayDp = with(density) { miniPlayerOverlayHeightPx.toDp() }
-                    val miniPlayerBottomClearance = if (isMiniPlayerVisible) {
+                    val targetMiniClearance = if (isMiniPlayerVisible) {
                         val effectiveOverlayDp = if (miniPlayerOverlayHeightPx > 0) {
                             measuredMiniOverlayDp
+                        } else if (miniPlayerCollapseState.isExpanded) {
+                            (if (isLandscapeLayout) 54.dp else 72.dp) + navBarBottomInsetDp
                         } else {
-                            (if (isLandscapeLayout) 58.dp else 84.dp) + navBarBottomInsetDp
+                            MINI_PLAYER_VINYL_SIZE + navBarBottomInsetDp
                         }
-                        effectiveOverlayDp + if (isLandscapeLayout) 8.dp else 14.dp
+                        effectiveOverlayDp + if (isLandscapeLayout) 10.dp else 14.dp
                     } else {
                         navBarBottomInsetDp + if (isCompactLandscape) 8.dp else 16.dp
                     }
+                    val miniPlayerBottomClearance by animateDpAsState(
+                        targetValue = targetMiniClearance,
+                        animationSpec = tween(durationMillis = if (reducedMotion) 0 else 200),
+                        label = "mini_player_bottom_clearance"
+                    )
 
                     val unselectedNavContentColor = if (colors.themeMode == ThemeMode.LIQUID_GLASS) {
                         Color(0xFFD6D6DE)
@@ -309,16 +330,16 @@ fun MusicPlayerRoot(viewModel: MusicPlayerViewModel) {
                                             WindowInsetsSides.Vertical + WindowInsetsSides.Start
                                         )
                                     )
-                                    .width(64.dp)
+                                    .width(56.dp)
                                     .testTag("compact_landscape_nav_rail")
                             ) {
                                 Column(
                                     modifier = Modifier
                                         .fillMaxHeight()
                                         .verticalScroll(rememberScrollState())
-                                        .padding(vertical = 4.dp),
+                                        .padding(vertical = 8.dp),
                                     horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                    verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterVertically)
                                 ) {
                                     primaryTabs.forEach { tab ->
                                         val isTabSelected = when (tab.route) {
@@ -329,29 +350,29 @@ fun MusicPlayerRoot(viewModel: MusicPlayerViewModel) {
                                             else -> false
                                         }
                                         val iconScale by animateFloatAsState(
-                                            targetValue = if (isTabSelected && !reducedMotion) 1.06f else 1.0f,
+                                            targetValue = if (isTabSelected && !reducedMotion) 1.08f else 1.0f,
                                             animationSpec = tween(
                                                 durationMillis = if (reducedMotion) 0 else AppleMotion.ICON_DURATION_MS,
                                                 easing = AppleMotion.EaseOut
                                             ),
                                             label = "compact_rail_icon_scale"
                                         )
-                                        Column(
+                                        Box(
                                             modifier = Modifier
-                                                .fillMaxWidth()
-                                                .heightIn(min = 50.dp)
-                                                .clip(RoundedCornerShape(12.dp))
-                                                .semantics { selected = isTabSelected }
+                                                .size(48.dp)
+                                                .clip(RoundedCornerShape(14.dp))
+                                                .semantics {
+                                                    selected = isTabSelected
+                                                    contentDescription = tab.label
+                                                }
                                                 .clickable(role = Role.Tab) { navigateTopTab(tab.route) }
-                                                .padding(horizontal = 4.dp, vertical = 4.dp)
                                                 .testTag(tab.testTag),
-                                            horizontalAlignment = Alignment.CenterHorizontally,
-                                            verticalArrangement = Arrangement.Center
+                                            contentAlignment = Alignment.Center
                                         ) {
                                             Box(
                                                 modifier = Modifier
-                                                    .size(width = 44.dp, height = 26.dp)
-                                                    .clip(RoundedCornerShape(13.dp))
+                                                    .size(width = 40.dp, height = 32.dp)
+                                                    .clip(RoundedCornerShape(16.dp))
                                                     .background(
                                                         if (isTabSelected) colors.accent else Color.Transparent
                                                     ),
@@ -359,22 +380,13 @@ fun MusicPlayerRoot(viewModel: MusicPlayerViewModel) {
                                             ) {
                                                 Icon(
                                                     tab.icon,
-                                                    contentDescription = tab.label,
+                                                    contentDescription = null,
                                                     tint = if (isTabSelected) Color.White else unselectedNavContentColor,
                                                     modifier = Modifier
-                                                        .size(20.dp)
+                                                        .size(22.dp)
                                                         .scale(iconScale)
                                                 )
                                             }
-                                            Spacer(modifier = Modifier.height(2.dp))
-                                            Text(
-                                                text = tab.label,
-                                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                                                fontWeight = if (isTabSelected) FontWeight.SemiBold else FontWeight.Medium,
-                                                color = if (isTabSelected) selectedNavLabelColor else unselectedNavContentColor,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
                                         }
                                     }
                                 }
@@ -505,9 +517,11 @@ fun MusicPlayerRoot(viewModel: MusicPlayerViewModel) {
                                             Modifier
                                         }
                                     )
+                                    .nestedScroll(miniPlayerCollapseState.nestedScrollConnection)
                             ) {
                                 CompositionLocalProvider(
-                                    LocalMiniPlayerBottomClearance provides miniPlayerBottomClearance
+                                    LocalMiniPlayerBottomClearance provides miniPlayerBottomClearance,
+                                    LocalMiniPlayerCollapseState provides miniPlayerCollapseState
                                 ) {
                                 NavHost(
                                     navController = navController,
@@ -698,11 +712,11 @@ fun MusicPlayerRoot(viewModel: MusicPlayerViewModel) {
                             }
                                 }
 
-                                // Floating Mini Player anchored cleanly within the content pane (right of NavigationRail)
+                                // Auto-collapsing Vinyl Mini Player anchored cleanly bottom-right inside content pane
                                 androidx.compose.animation.AnimatedVisibility(
                                     visible = isMiniPlayerVisible,
                                     modifier = Modifier
-                                        .align(Alignment.BottomCenter)
+                                        .align(Alignment.BottomEnd)
                                         .fillMaxWidth(),
                                     enter = if (reducedMotion) {
                                         EnterTransition.None
@@ -713,8 +727,8 @@ fun MusicPlayerRoot(viewModel: MusicPlayerViewModel) {
                                     exit = if (reducedMotion) {
                                         ExitTransition.None
                                     } else {
-                                        fadeOut(AppleMotion.navSpec(false)) +
-                                            slideOutVertically(AppleMotion.navSpec(false)) { it / 2 }
+                                        fadeOut(tween(120, easing = AppleMotion.StandardEase)) +
+                                            slideOutVertically(tween(120, easing = AppleMotion.StandardEase)) { it / 2 }
                                     }
                                 ) {
                                     Box(
@@ -724,12 +738,12 @@ fun MusicPlayerRoot(viewModel: MusicPlayerViewModel) {
                                             .then(if (useNavRail) Modifier.navigationBarsPadding() else Modifier)
                                             .padding(
                                                 bottom = if (useNavRail) {
-                                                    if (isLandscapeLayout) 4.dp else 10.dp
+                                                    if (isLandscapeLayout) 6.dp else 10.dp
                                                 } else {
-                                                    8.dp
+                                                    10.dp
                                                 }
                                             ),
-                                        contentAlignment = Alignment.Center
+                                        contentAlignment = Alignment.BottomEnd
                                     ) {
                                         MiniPlayerProgressHost(
                                             viewModel = viewModel,
@@ -737,10 +751,10 @@ fun MusicPlayerRoot(viewModel: MusicPlayerViewModel) {
                                             isPlaying = playback.isPlaying,
                                             isBuffering = playback.isBuffering,
                                             fallbackDurationMs = playback.durationMs,
-                                            onTap = { showNowPlaying = true },
-                                            artworkModifier = Modifier,
+                                            collapseState = miniPlayerCollapseState,
+                                            onOpenNowPlaying = { showNowPlaying = true },
                                             compact = isLandscapeLayout,
-                                            modifier = Modifier.widthIn(max = 680.dp)
+                                            modifier = Modifier.fillMaxWidth()
                                         )
                                     }
                                 }
@@ -804,8 +818,8 @@ private fun MiniPlayerProgressHost(
     isPlaying: Boolean,
     isBuffering: Boolean,
     fallbackDurationMs: Long,
-    onTap: () -> Unit,
-    artworkModifier: Modifier,
+    collapseState: MiniPlayerCollapseState,
+    onOpenNowPlaying: () -> Unit,
     compact: Boolean = false,
     modifier: Modifier = Modifier
 ) {
@@ -816,15 +830,15 @@ private fun MiniPlayerProgressHost(
     } else {
         0f
     }
-    FloatingMiniPlayer(
+    AutoCollapsingVinylMiniPlayer(
         track = track,
         isPlaying = isPlaying,
         isBuffering = isBuffering,
         progress = progress,
-        onTap = onTap,
+        collapseState = collapseState,
+        onOpenNowPlaying = onOpenNowPlaying,
         onTogglePlayPause = { viewModel.togglePlayPause() },
         onSkipNext = { viewModel.skipNext() },
-        artworkModifier = artworkModifier,
         compact = compact,
         modifier = modifier
     )

@@ -27,7 +27,18 @@
 ## 2. Features
 
 ### Interface & Experience
-- **Apple Music-Inspired Adaptive UI (`vi-VN`)**: Switches automatically between a bottom `NavigationBar` (`< 600.dp`) and a side navigation rail (`>= 600.dp`)—switching to a compact `64.dp` rail in landscape—with safe-area window insets, persistent `FloatingMiniPlayer` (`compact` in landscape with dynamic `LocalMiniPlayerBottomClearance`), compact landscape headers/filter strips/song rows across `LibraryScreen`, `ListenNowScreen`, and `SearchScreen`, and a responsive `NowPlayingSheet` (single-column in portrait, two-column split with dynamic artwork/lyrics left and scrollable controls right in landscape) while keeping portrait layout unchanged.
+- **Apple Music-Inspired Adaptive UI (`vi-VN`)**: Switches automatically between a bottom `NavigationBar` (`< 600.dp`), a labeled `NavigationRail` on tablet portrait (`>= 600.dp`), and an **icon-only `56.dp` left `NavigationRail`** in landscape with `48.dp` touch targets, TalkBack semantics, safe-area window insets, `AutoCollapsingVinylMiniPlayer` with dynamic `LocalMiniPlayerBottomClearance`, compact landscape headers/filter strips/song rows across `LibraryScreen`, `ListenNowScreen`, and `SearchScreen`, and a responsive `NowPlayingSheet` (single-column in portrait, two-column split with dynamic artwork/lyrics left and scrollable controls right in landscape).
+- **Adaptive UI, Auto-Collapsing Vinyl Mini Player & Explore Density**:
+  - **Auto-Collapsing Rotating Vinyl Mini Player (`Bottom-Right FAB`)**:
+    - *Context-Aware Collapse*: Displays the horizontal mini player bar when a new track starts (when not mid-scroll) or when expanded by the user, and smoothly morphs into a circular **`54.dp` floating vinyl disc** anchored in the bottom-right corner across both Portrait and Landscape after **3.5 seconds of inactivity** or immediately upon scrolling track lists.
+    - *Continuous Artwork Rotation*: Spins circular album artwork smoothly while `isPlaying == true` using `Animatable` with exact pause-angle preservation (freezing without snapping back to `0°`), framed by a frosted vinyl rim and circular playback progress ring (honoring system Reduced Motion accessibility settings).
+    - *Two-Step Interaction & Dynamic Clearance*: First tap on the collapsed vinyl disc expands it back into the mini player bar (restarting the 3.5s countdown); second tap on the expanded bar or swiping up opens `NowPlayingSheet`. Scrollable lists dynamically reserve safe bottom clearance via `LocalMiniPlayerBottomClearance` so final track actions remain unobstructed, and the overlay hides cleanly while the soft IME keyboard is open.
+  - **Pinned Compact Explore Header & Horizontal Source Filters (`SearchScreen`)**:
+    - Consolidates the header and slim `~42.dp` search bar (`Offline`, `Telegram`, `YouTube Music`, Vietnamese diacritic-insensitive search) pinned above the scrollable list—arranging title, search field, and action controls on a single row in landscape.
+    - Renders a pinned **`~30.dp` horizontally scrollable `LazyRow` source filter strip** (`Tất cả`, `Thư viện Offline`, `Telegram`, `YouTube Music`) directly beneath the search bar so additional sources scale cleanly without multi-line chip wrapping.
+  - **Landscape `56.dp` Icon-Only Rail & High-Density Track Rows**:
+    - Uses an icon-only `56.dp` left `NavigationRail` on wide landscape viewports (`>= 600.dp && width > height`), freeing horizontal space for track titles while keeping the portrait bottom `NavigationBar` unchanged.
+    - Renders compact `TrackRowItem` rows at **`52–56.dp` height** (`40.dp` artwork, single-line title, single-line `Artist • Format • Sample Rate • Bitrate` metadata, and `48.dp` favorite/overflow touch targets).
 - **Unified Search History & Online Autocomplete (`SearchScreen`, `SettingsDataStore`)**: Persists submitted search queries locally in DataStore (case-insensitive deduplication, newest first, max 20 entries, single-item delete & Clear All) displayed inline when the query is blank, and fetches debounced (~250ms) live query suggestions from NewPipe's `SuggestionExtractor` while typing (`>= 2` characters) without polluting search history with raw typing or temporary autocomplete lists.
 - **3 Visual Themes**:
   - **Light**: Clean light surface with `#FA243C` accent.
@@ -406,7 +417,7 @@ Verified from source inspection and test execution:
 
 ## 16. Testing
 
-The repository includes **14 JVM / Robolectric test files** (`app/src/test/java/com/laughing/musicplayer/`, 91 tests total) and **1 instrumented test** (`app/src/androidTest/`):
+The repository includes **14 JVM / Robolectric test files** (`app/src/test/java/com/laughing/musicplayer/`, 96 tests total) and **1 instrumented test** (`app/src/androidTest/`):
 
 | Test File | Verified Coverage |
 | :--- | :--- |
@@ -422,7 +433,7 @@ The repository includes **14 JVM / Robolectric test files** (`app/src/test/java/
 | `PlaylistManagementUiRobolectricTest.kt` | End-to-end UI create, open detail, add track picker, rename, and delete flow in Library Playlists |
 | `UpgradeRegressionRobolectricTest.kt` | `TelegramRateLimiter` circuit-breaker & per-slot isolation, playlist CRUD/duplicate/reorder/cascade cleanup, offline file pruning vs SAF `SecurityException`, isolated EQ processors, async sanitized log export, `WidgetStateManager` artwork cache & cooldowns, Android Auto playlists/search/pagination/stream resolution, `ViewModel.onCleared()` controller persistence, progressive `tg://` extras, M4A offset rewriting, proxy 407/SOCKS5 scoping |
 | `MaintenanceScopeRobolectricTest.kt` | Landscape split `NowPlayingSheet` & queue sheet UI, compact landscape `SearchScreen` & query restoration across rotation, non-playlist YouTube Up Next activation & query rotation, Local→Telegram fallback ordering under `RepeatMode.OFF`, Settings personalization/history reset dialog & preservation of Favorites/user playlists/preferences |
-| `SearchVoiceAndLandscapeRobolectricTest.kt` | Compact landscape rail/mini player/Library rows vs unchanged portrait NavigationBar, DataStore persistent search history & Search UI separation from raw typing, autocomplete normalization & 2-char guard, 50-result paginated YouTube continuation & error resilience, `MEDIA_PLAY_FROM_SEARCH` manifest/intent/MediaItem parsing, Offline→Telegram→YouTube prioritization, `MusicLibraryService` transport/shuffle/repeat MediaSession sync |
+| `SearchVoiceAndLandscapeRobolectricTest.kt` | Icon-only `56.dp` landscape rail with TalkBack semantics & compact Library rows vs unchanged portrait NavigationBar, `AutoCollapsingVinylMiniPlayer` 3.5s inactivity & list-scroll collapse + two-step disc→bar→player interaction, `Animatable` rotation & pause-angle preservation without snapping to `0f`, `52–56.dp` compact `TrackRowItem` density with `48.dp` action targets, pinned `SearchScreen` slim bar & `30.dp` horizontal chip strip, DataStore persistent search history & autocomplete normalization/2-char guard, 50-result YouTube continuation & error resilience, `MEDIA_PLAY_FROM_SEARCH` Offline→Telegram→YouTube prioritization, `MusicLibraryService` transport/shuffle/repeat sync |
 | `ExampleRobolectricTest.kt` | End-to-end navigation, Settings consolidation, `CacheManager` eviction, LRC parsing & Hangul romanization, Telegram auth UI, Room migrations `v2→v3`, `v3→v4`, `v4→v5`, `TelegramFileResolver` recovery & progressive URI resolution, timeout assertions |
 | `ExampleInstrumentedTest.kt` | Basic package context verification (`androidTest`) |
 
@@ -430,7 +441,7 @@ Run all JVM & Robolectric tests locally (no `.env` file required):
 ```bash
 gradle :app:testDebugUnitTest
 ```
-> **Verified Build & Test Status (Clean Environment Without `.env`)**: `:app:compileDebugKotlin`, `:app:compileDebugJavaWithJavac`, and `:app:assembleDebug` succeed cleanly; `:app:testDebugUnitTest` executes **91 tests across all 14 suites with 91 passing (0 failures, 0 skipped)**.
+> **Verified Build & Test Status (Clean Environment Without `.env`)**: `:app:compileDebugKotlin`, `:app:compileDebugJavaWithJavac`, and `:app:assembleDebug` succeed cleanly; `:app:testDebugUnitTest` executes **96 tests across all 14 suites with 96 passing (0 failures, 0 skipped)**.
 
 ---
 
