@@ -24,6 +24,8 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
+import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import com.laughing.musicplayer.core.model.AudioFormat
 import com.laughing.musicplayer.core.model.EqState
 import com.laughing.musicplayer.core.model.MusicSource
@@ -39,10 +41,15 @@ import com.laughing.musicplayer.data.storage.CacheManager
 import com.laughing.musicplayer.data.telegram.TelegramAudioDataSource
 import com.laughing.musicplayer.data.telegram.TelegramCore
 import com.laughing.musicplayer.data.telegram.TelegramFileResolver
+import com.laughing.musicplayer.data.youtube.YouTubeAudioCandidate
+import com.laughing.musicplayer.data.youtube.YouTubeAudioStreamResolver
 import com.laughing.musicplayer.data.youtube.YouTubeMusicRepository
 import com.laughing.musicplayer.data.youtube.YouTubeSessionCookieManager
+import com.laughing.musicplayer.integrations.NetworkConnectivityMonitor
 import com.laughing.musicplayer.integrations.NetworkProxyManager
+import com.laughing.musicplayer.integrations.NetworkStatus
 import com.laughing.musicplayer.integrations.PlaylistAndSmartMixManager
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -59,8 +66,10 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.sin
@@ -104,10 +113,20 @@ class DualPlayerCrossfadeController(
     private val proxyManager: NetworkProxyManager,
     private val logger: ActivityLogger,
     private val ioScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
-    private val behaviorStore: ListeningBehaviorStore? = null
+    private val behaviorStore: ListeningBehaviorStore? = null,
+    private val networkMonitor: NetworkConnectivityMonitor? = null,
+    private val streamResolverOverride: YouTubeAudioStreamResolver? = null,
+    private val resolveTimeoutMs: Long = RESOLVE_TIMEOUT_MS,
+    private val bufferingStallTimeoutMs: Long = BUFFERING_STALL_TIMEOUT_MS,
+    private val retryBaseDelayMs: Long = RETRY_BASE_BACKOFF_MS,
+    private val networkRestoreWaitTimeoutMs: Long = NETWORK_RESTORE_WAIT_TIMEOUT_MS,
+    private val crossfadeReadyTimeoutMs: Long = CROSSFADE_READY_TIMEOUT_MS
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val powerLockHelper = PlaybackPowerLockHelper(context, logger)
+    private val streamResolver: YouTubeAudioStreamResolver
+        get() = streamResolverOverride ?: youTubeRepository
 
     internal val eqProcessorA = BiquadEqAudioProcessor()
     internal val eqProcessorB = BiquadEqAudioProcessor()
@@ -211,11 +230,28 @@ class DualPlayerCrossfadeController(
     private var sleepTimerJob: Job? = null
     private var activePlayJob: Job? = null
     private var bufferingWatchdogJob: Job? = null
+    private var networkRecoveryJob: Job? = null
     private var cacheYouTubeJob: Job? = null
     private var crossfadeJob: Job? = null
     private var autoQueueJob: Job? = null
     private var replayGainJob: Job? = null
+    private var networkObserverJob: Job? = null
     private var activeLoadAttempt = 0
+    private val playbackRequestCounter = AtomicLong(0L)
+    @Volatile
+    private var activePlaybackRequestId = 0L
+    @Volatile
+    private var userPaused = false
+    @Volatile
+    private var audioFocusSuppressed = false
+    private var consecutiveTrackFailures = 0
+    private var bufferingStartedAtMs = 0L
+    private var currentActiveResolvedMedia: ResolvedPlayableMedia? = null
+    private val triedCandidateUrisForTrack = LinkedHashSet<String>()
+    private var slotAReadyDeferred: CompletableDeferred<Result<Unit>>? = null
+    private var slotBReadyDeferred: CompletableDeferred<Result<Unit>>? = null
+    private var lastObservedNetworkGeneration = -1L
+
     private val checkpointRestoreStarted = AtomicBoolean(false)
     private var lastSavedCheckpointTrackId: String? = null
     private var lastSavedCheckpointPosMs: Long = -1L
@@ -227,7 +263,91 @@ class DualPlayerCrossfadeController(
     init {
         attachListeners(playerA, isSlotA = true)
         observePreferences()
+        observeNetworkChanges()
         startPositionTicker()
+    }
+
+    internal fun isWakeLockActiveForTest(): Boolean = powerLockHelper.isWakeLockActive()
+    internal fun isWifiLockActiveForTest(): Boolean = powerLockHelper.isWifiLockActive()
+    internal fun isUserPausedForTest(): Boolean = userPaused
+
+    fun hasActiveOrPendingPlayback(): Boolean {
+        if (released) return false
+        val st = _playbackState.value
+        if (st.isPlaying || st.isBuffering || isCrossfading) return true
+        if (activePlayJob?.isActive == true || networkRecoveryJob?.isActive == true) return true
+        return !userPaused && activePlayer.playWhenReady && activePlayer.mediaItemCount > 0
+    }
+
+    private fun isNetworkConnectedNow(): Boolean {
+        return networkMonitor?.refreshCurrentStatus()?.isConnected ?: true
+    }
+
+    private fun syncPowerLocks(reason: String) {
+        if (released) {
+            powerLockHelper.releaseAll("controller_released")
+            return
+        }
+        val st = _playbackState.value
+        val curTrack = st.currentTrack
+        val isOnlinePlayback = curTrack != null && curTrack.localPath.isNullOrBlank() &&
+            (curTrack.source == MusicSource.YOUTUBE_MUSIC || curTrack.source == MusicSource.TELEGRAM)
+        val activelyEngaged = !userPaused && !audioFocusSuppressed && (
+            st.isPlaying ||
+                activePlayer.isPlaying ||
+                st.isBuffering ||
+                isCrossfading ||
+                activePlayJob?.isActive == true ||
+                networkRecoveryJob?.isActive == true
+            )
+        powerLockHelper.syncLocks(
+            shouldHoldWakeLock = activelyEngaged,
+            shouldHoldWifiLock = activelyEngaged && (isOnlinePlayback || isCrossfading),
+            reason = reason
+        )
+    }
+
+    private fun observeNetworkChanges() {
+        val monitor = networkMonitor ?: return
+        lastObservedNetworkGeneration = monitor.status.value.generation
+        networkObserverJob?.cancel()
+        networkObserverJob = scope.launch {
+            monitor.status.collect { status ->
+                if (status.generation == lastObservedNetworkGeneration) return@collect
+                val previousGen = lastObservedNetworkGeneration
+                lastObservedNetworkGeneration = status.generation
+                val st = _playbackState.value
+                val track = st.currentTrack
+                PlaybackDiagnostics.logPlaybackEvent(
+                    logger = logger,
+                    category = PlaybackFailureCategory.NETWORK_HTTP,
+                    level = if (status.isConnected) "INFO" else "WARN",
+                    trackId = track?.id,
+                    source = track?.source,
+                    format = track?.format,
+                    detail = "Connectivity changed (gen=$previousGen->${status.generation}): connected=${status.isConnected}, transport=${status.transport}"
+                )
+                if (status.isConnected && !userPaused && !audioFocusSuppressed && track != null) {
+                    val isOnline = track.localPath.isNullOrBlank() &&
+                        (track.source == MusicSource.YOUTUBE_MUSIC || track.source == MusicSource.TELEGRAM)
+                    if (isOnline && st.isBuffering && networkRecoveryJob?.isActive != true && activePlayJob?.isActive != true) {
+                        val p = activePlayer
+                        val stalledMs = if (bufferingStartedAtMs > 0L) System.currentTimeMillis() - bufferingStartedAtMs else 0L
+                        if (stalledMs >= 2_500L || p.playbackState == Player.STATE_IDLE || p.playerError != null) {
+                            val resumePos = p.currentPosition.coerceAtLeast(st.positionMs).coerceAtLeast(0L)
+                            val expired = PlaybackDiagnostics.isStreamUrlExpiredOrNearExpiry(currentActiveResolvedMedia?.expiresAtEpochMs)
+                            playTrackInternal(
+                                track = track,
+                                resetStandby = true,
+                                seekToMs = resumePos,
+                                attempt = (activeLoadAttempt + 1).coerceAtMost(MAX_RETRY_ATTEMPTS - 1),
+                                forceYouTubeRefresh = expired
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
 
     private fun buildExoPlayer(processor: BiquadEqAudioProcessor): ExoPlayer {
@@ -257,11 +377,35 @@ class DualPlayerCrossfadeController(
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
 
+        val loadErrorPolicy = object : DefaultLoadErrorHandlingPolicy(/* minimumLoadableRetryCount = */ 1) {
+            override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
+                val classified = PlaybackDiagnostics.classifyPlaybackError(
+                    throwable = loadErrorInfo.exception,
+                    isNetworkConnected = isNetworkConnectedNow()
+                )
+                // Do NOT let ExoPlayer's internal Loader block for 6+ seconds retrying HTTP 403/404/410/429
+                // or offline sockets on the same stale URL; immediately surface to DualPlayerCrossfadeController
+                // so it can switch OPUS->M4A fallback, force-refresh expired signatures, or await network restore.
+                if (classified.kind.shouldRefreshUrl ||
+                    classified.kind == PlaybackErrorKind.RATE_LIMITED ||
+                    classified.kind == PlaybackErrorKind.NETWORK_OFFLINE ||
+                    classified.kind == PlaybackErrorKind.TIMEOUT
+                ) {
+                    return C.TIME_UNSET
+                }
+                return super.getRetryDelayMsFor(loadErrorInfo)
+            }
+        }
+
         return ExoPlayer.Builder(context, renderersFactory)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(routingDataSourceFactory))
+            .setMediaSourceFactory(
+                DefaultMediaSourceFactory(routingDataSourceFactory)
+                    .setLoadErrorHandlingPolicy(loadErrorPolicy)
+            )
             .setLoadControl(loadControl)
             .setAudioAttributes(audioAttributes, true)
             .setHandleAudioBecomingNoisy(true)
+            .setWakeMode(C.WAKE_MODE_NETWORK)
             .build()
     }
 
@@ -372,6 +516,9 @@ class DualPlayerCrossfadeController(
 
     fun playQueue(tracks: List<Track>, startIndex: Int = 0) {
         if (tracks.isEmpty()) return
+        userPaused = false
+        audioFocusSuppressed = false
+        consecutiveTrackFailures = 0
         val safeIdx = startIndex.coerceIn(0, tracks.lastIndex)
         val outgoing = _playbackState.value.currentTrack
         if (outgoing != null && outgoing.id != tracks[safeIdx].id) {
@@ -386,6 +533,9 @@ class DualPlayerCrossfadeController(
     }
 
     fun playSingleTrack(track: Track) {
+        userPaused = false
+        audioFocusSuppressed = false
+        consecutiveTrackFailures = 0
         val currentQueue = _playbackState.value.queue
         val existingIdx = currentQueue.indexOfFirst { it.id == track.id }
         if (existingIdx >= 0) {
@@ -453,10 +603,14 @@ class DualPlayerCrossfadeController(
     }
 
     fun cancelActivePlaybackLoad() {
+        userPaused = true
+        activePlaybackRequestId = playbackRequestCounter.incrementAndGet()
         activePlayJob?.cancel()
         activePlayJob = null
         bufferingWatchdogJob?.cancel()
         bufferingWatchdogJob = null
+        networkRecoveryJob?.cancel()
+        networkRecoveryJob = null
         cacheYouTubeJob?.cancel()
         cacheYouTubeJob = null
         crossfadeJob?.cancel()
@@ -467,6 +621,7 @@ class DualPlayerCrossfadeController(
         replayGainJob = null
         isCrossfading = false
         crossfadingIncomingTrack = null
+        currentActiveResolvedMedia = null
         activeLoadAttempt = 0
         runCatching {
             activePlayer.stop()
@@ -478,24 +633,37 @@ class DualPlayerCrossfadeController(
             crossfadeActive = false,
             errorMessage = null
         )
+        syncPowerLocks("cancel_load")
         logger.log("PLAYER", "INFO", "Đã hủy tải luồng phát theo yêu cầu người dùng")
     }
 
     fun togglePlayPause() {
         val state = _playbackState.value
-        if (state.isBuffering) {
+        if (state.isBuffering && activePlayJob?.isActive == true) {
             cancelActivePlaybackLoad()
             return
         }
         val p = activePlayer
-        if (p.isPlaying) {
+        if (p.isPlaying || (!userPaused && p.playWhenReady && state.isBuffering)) {
+            userPaused = true
+            bufferingWatchdogJob?.cancel()
+            networkRecoveryJob?.cancel()
             p.pause()
-            _playbackState.value = _playbackState.value.copy(isPlaying = false)
+            _playbackState.value = _playbackState.value.copy(isPlaying = false, isBuffering = false)
+            syncPowerLocks("user_pause")
             return
         }
+        userPaused = false
+        audioFocusSuppressed = false
+        consecutiveTrackFailures = 0
+        val currentMedia = currentActiveResolvedMedia
+        val expiredYouTubeStream = state.currentTrack?.source == MusicSource.YOUTUBE_MUSIC &&
+            currentMedia != null &&
+            PlaybackDiagnostics.isStreamUrlExpiredOrNearExpiry(currentMedia.expiresAtEpochMs)
         val needsReload = p.mediaItemCount == 0 ||
             p.playbackState == Player.STATE_IDLE ||
-            p.playerError != null
+            p.playerError != null ||
+            expiredYouTubeStream
         if (needsReload) {
             val targetTrack = state.currentTrack
                 ?: state.queue.getOrNull(state.currentIndex.coerceIn(0, (state.queue.size - 1).coerceAtLeast(0)))
@@ -504,7 +672,8 @@ class DualPlayerCrossfadeController(
                 track = targetTrack,
                 resetStandby = true,
                 seekToMs = _playbackProgress.value.positionMs.takeIf { it > 0L } ?: state.positionMs,
-                attempt = 0
+                attempt = 0,
+                forceYouTubeRefresh = expiredYouTubeStream
             )
             return
         }
@@ -516,6 +685,7 @@ class DualPlayerCrossfadeController(
         }
         onEnsureMediaSessionConnected?.invoke()
         p.play()
+        syncPowerLocks("user_resume")
     }
 
     fun seekTo(positionMs: Long) {
@@ -528,6 +698,9 @@ class DualPlayerCrossfadeController(
     fun skipToNext() {
         val state = _playbackState.value
         if (state.queue.isEmpty()) return
+        userPaused = false
+        audioFocusSuppressed = false
+        consecutiveTrackFailures = 0
         recordOutgoingTrackOutcome(forceCompleted = false)
         val allowWrapToStart = !(state.repeatMode == RepeatMode.OFF && isContinuousRadioActive?.invoke() == true && autoPlayNext)
         val nextIdx = computeNextIndex(state, manualSkip = allowWrapToStart)
@@ -603,6 +776,9 @@ class DualPlayerCrossfadeController(
             return
         }
         if (state.queue.isEmpty()) return
+        userPaused = false
+        audioFocusSuppressed = false
+        consecutiveTrackFailures = 0
         recordOutgoingTrackOutcome(forceCompleted = false)
         val prevIdx = if (state.currentIndex > 0) state.currentIndex - 1 else state.queue.lastIndex
         _playbackState.value = state.copy(currentIndex = prevIdx)
@@ -724,6 +900,9 @@ class DualPlayerCrossfadeController(
     }
 
     private fun triggerSleepTimerPause(logMessage: String) {
+        userPaused = true
+        bufferingWatchdogJob?.cancel()
+        networkRecoveryJob?.cancel()
         activePlayer.pause()
         standbyIfAllocated()?.pause()
         activePlayer.volume = 1f
@@ -731,11 +910,13 @@ class DualPlayerCrossfadeController(
         _playbackProgress.value = _playbackProgress.value.copy(sleepTimerRemainingMs = 0L)
         _playbackState.value = _playbackState.value.copy(
             isPlaying = false,
+            isBuffering = false,
             sleepTimerMode = SleepTimerMode.OFF,
             sleepTimerRemainingMs = 0L,
             sleepTimerRemainingTracks = 0,
             sleepFadeOutActive = false
         )
+        syncPowerLocks("sleep_timer")
         logger.log("PLAYER", "INFO", logMessage)
     }
 
@@ -779,12 +960,18 @@ class DualPlayerCrossfadeController(
     }
 
     private fun failPlayback(message: String) {
+        activePlaybackRequestId = playbackRequestCounter.incrementAndGet()
         activePlayJob?.cancel()
         activePlayJob = null
         bufferingWatchdogJob?.cancel()
         bufferingWatchdogJob = null
+        networkRecoveryJob?.cancel()
+        networkRecoveryJob = null
         cacheYouTubeJob?.cancel()
         cacheYouTubeJob = null
+        isCrossfading = false
+        crossfadingIncomingTrack = null
+        currentActiveResolvedMedia = null
         activeLoadAttempt = 0
         runCatching {
             activePlayer.stop()
@@ -793,27 +980,41 @@ class DualPlayerCrossfadeController(
         _playbackState.value = _playbackState.value.copy(
             isBuffering = false,
             isPlaying = false,
+            crossfadeActive = false,
             errorMessage = message
         )
+        syncPowerLocks("fail_playback")
     }
 
     private fun playTrackInternal(
         track: Track,
         resetStandby: Boolean,
         seekToMs: Long = 0L,
-        attempt: Int = 0
+        attempt: Int = 0,
+        forceYouTubeRefresh: Boolean = false,
+        preserveErrorMessage: Boolean = false,
+        explicitCandidateOverride: YouTubeAudioCandidate? = null
     ) {
+        if (attempt == 0 && explicitCandidateOverride == null) {
+            triedCandidateUrisForTrack.clear()
+        }
+        val requestId = playbackRequestCounter.incrementAndGet()
+        activePlaybackRequestId = requestId
         activePlayJob?.cancel()
         bufferingWatchdogJob?.cancel()
+        networkRecoveryJob?.cancel()
         cacheYouTubeJob?.cancel()
         crossfadeJob?.cancel()
         autoQueueJob?.cancel()
         replayGainJob?.cancel()
         isCrossfading = false
         crossfadingIncomingTrack = null
+        val preservedFallbackCandidates = currentActiveResolvedMedia?.fallbackCandidates.orEmpty()
+        currentActiveResolvedMedia = null
         activeLoadAttempt = attempt
         sessionTrackedId = track.id
         sessionOutcomeRecorded = false
+        bufferingStartedAtMs = System.currentTimeMillis()
         if (resetStandby) {
             standbyIfAllocated()?.let { standby ->
                 standby.stop()
@@ -835,66 +1036,348 @@ class DualPlayerCrossfadeController(
             isPlaying = false,
             positionMs = seekToMs.coerceAtLeast(0L),
             durationMs = initialDur,
-            errorMessage = null,
+            errorMessage = if (preserveErrorMessage) _playbackState.value.errorMessage else null,
             crossfadeActive = false,
             sleepFadeOutActive = false
         )
+        syncPowerLocks("load_track_${track.id}_attempt_$attempt")
 
         activePlayJob = scope.launch {
             val prefs = settingsDataStore.preferencesFlow.first()
             applyTrackDspSettings(track, prefs.eqState)
             launchReplayGainProbeIfNeeded(track)
 
-            val resolvedResult = try {
-                withTimeout(RESOLVE_TIMEOUT_MS) {
-                    resolvePlayableMedia(track)
-                }
-            } catch (_: TimeoutCancellationException) {
-                Result.failure(
-                    IllegalStateException("Hết thời gian tải '${track.title}' (quá 7.5 giây)")
-                )
-            }
-
-            val resolvedMedia = resolvedResult.getOrElse { err ->
-                if (attempt == 0 && isRetryableTrack(track)) {
-                    logger.log("PLAYER", "WARN", "Kết nối '${track.title}' thất bại/chậm, đang tự thử lại 1 lần...")
-                    delay(250L)
-                    playTrackInternal(track, resetStandby = true, seekToMs = seekToMs, attempt = 1)
-                } else {
-                    failPlayback(err.message ?: "Không thể tải '${track.title}'")
-                }
+            if (userPaused || audioFocusSuppressed || requestId != activePlaybackRequestId) {
+                syncPowerLocks("aborted_before_resolve")
                 return@launch
             }
 
-            val resolvedTrack = resolvedMedia.updatedTrack
-            if (resolvedTrack != track) {
-                val updatedQueue = _playbackState.value.queue.map { q ->
-                    if (q.id == resolvedTrack.id) resolvedTrack else q
-                }
-                _playbackState.value = _playbackState.value.copy(
-                    currentTrack = resolvedTrack,
-                    queue = updatedQueue,
-                    durationMs = resolvedTrack.durationMs.takeIf { it > 0 } ?: _playbackState.value.durationMs
+            val resolvedResult = if (explicitCandidateOverride != null) {
+                val updatedTrack = track.copy(
+                    format = explicitCandidateOverride.format,
+                    bitrateKbps = explicitCandidateOverride.bitrateKbps,
+                    sampleRateHz = explicitCandidateOverride.sampleRateHz,
+                    fileName = "${track.title}.${explicitCandidateOverride.format.extension}"
                 )
+                val mime = resolveMimeTypeForTrack(updatedTrack, explicitCandidateOverride.mimeType)
+                Result.success(
+                    ResolvedPlayableMedia(
+                        uri = explicitCandidateOverride.streamUrl,
+                        updatedTrack = updatedTrack,
+                        mimeType = mime,
+                        fallbackCandidates = preservedFallbackCandidates
+                            .filterNot { it.streamUrl == explicitCandidateOverride.streamUrl },
+                        expiresAtEpochMs = explicitCandidateOverride.expiresAtEpochMs
+                    )
+                )
+            } else {
+                try {
+                    withTimeout(resolveTimeoutMs) {
+                        resolvePlayableMedia(
+                            track = track,
+                            isExternalRequest = false,
+                            forceRefresh = forceYouTubeRefresh
+                        )
+                    }
+                } catch (timeout: TimeoutCancellationException) {
+                    Result.failure(
+                        RetryableYouTubeExtractionException(
+                            kind = PlaybackErrorKind.TIMEOUT,
+                            message = "Hết thời gian tải '${track.title}' (quá ${resolveTimeoutMs}ms)",
+                            cause = timeout
+                        )
+                    )
+                }
             }
 
-            val item = buildMediaItem(resolvedTrack, resolvedMedia.uri, resolvedMedia.mimeType)
-            onEnsureMediaSessionConnected?.invoke()
-            activePlayer.volume = 1f
-            activePlayer.setMediaItem(item)
-            if (seekToMs > 0L) activePlayer.seekTo(seekToMs)
-            activePlayer.prepare()
-            activePlayer.play()
-            startBufferingWatchdogIfNeeded(resolvedTrack, seekToMs, attempt)
-
-            launch(Dispatchers.IO) {
-                trackDao.markPlayed(resolvedTrack.id, System.currentTimeMillis())
+            if (requestId != activePlaybackRequestId || userPaused || audioFocusSuppressed) {
+                syncPowerLocks("aborted_after_resolve")
+                return@launch
             }
-            logger.log(
-                "PLAYER",
-                "INFO",
-                "Đang phát: ${track.title} — ${track.artist} [${resolvedTrack.format.extension}]"
+
+            val resolvedMedia = resolvedResult.getOrElse { err ->
+                handleRecoverableTrackError(
+                    track = track,
+                    throwable = err,
+                    resumePositionMs = seekToMs,
+                    attempt = attempt,
+                    requestId = requestId
+                )
+                return@launch
+            }
+
+            prepareResolvedMediaOnActivePlayer(
+                resolvedMedia = resolvedMedia,
+                originalTrack = track,
+                seekToMs = seekToMs,
+                attempt = attempt,
+                requestId = requestId
             )
+        }
+    }
+
+    private fun prepareResolvedMediaOnActivePlayer(
+        resolvedMedia: ResolvedPlayableMedia,
+        originalTrack: Track,
+        seekToMs: Long,
+        attempt: Int,
+        requestId: Long
+    ) {
+        if (requestId != activePlaybackRequestId || userPaused || audioFocusSuppressed) return
+        val resolvedTrack = resolvedMedia.updatedTrack
+        currentActiveResolvedMedia = resolvedMedia
+        triedCandidateUrisForTrack.add(resolvedMedia.uri)
+
+        if (resolvedTrack != originalTrack) {
+            val updatedQueue = _playbackState.value.queue.map { q ->
+                if (q.id == resolvedTrack.id) resolvedTrack else q
+            }
+            _playbackState.value = _playbackState.value.copy(
+                currentTrack = resolvedTrack,
+                queue = updatedQueue,
+                durationMs = resolvedTrack.durationMs.takeIf { it > 0 } ?: _playbackState.value.durationMs
+            )
+        }
+
+        val item = buildMediaItem(resolvedTrack, resolvedMedia.uri, resolvedMedia.mimeType)
+        onEnsureMediaSessionConnected?.invoke()
+        bufferingStartedAtMs = System.currentTimeMillis()
+        activePlayer.volume = 1f
+        activePlayer.setMediaItem(item)
+        if (seekToMs > 0L) activePlayer.seekTo(seekToMs)
+        activePlayer.prepare()
+        activePlayer.play()
+        startBufferingWatchdogIfNeeded(resolvedTrack, seekToMs, attempt, requestId)
+        syncPowerLocks("preparing_${resolvedTrack.id}")
+
+        scope.launch(Dispatchers.IO) {
+            trackDao.markPlayed(resolvedTrack.id, System.currentTimeMillis())
+        }
+        PlaybackDiagnostics.logPlaybackEvent(
+            logger = logger,
+            category = PlaybackFailureCategory.EXOPLAYER_MEDIA3,
+            level = "INFO",
+            trackId = resolvedTrack.id,
+            source = resolvedTrack.source,
+            format = resolvedTrack.format,
+            retryCount = attempt,
+            redactedTarget = PlaybackDiagnostics.redactStreamUrlForLogs(resolvedMedia.uri, resolvedMedia.expiresAtEpochMs),
+            detail = "Prepared active ExoPlayer item for '${resolvedTrack.title}'"
+        )
+    }
+
+    private suspend fun handleRecoverableTrackError(
+        track: Track,
+        throwable: Throwable,
+        resumePositionMs: Long,
+        attempt: Int,
+        requestId: Long
+    ) {
+        if (requestId != activePlaybackRequestId || userPaused || audioFocusSuppressed || released) return
+        val playbackException = throwable as? PlaybackException
+        val classified = PlaybackDiagnostics.classifyPlaybackError(
+            throwable = throwable,
+            playbackException = playbackException,
+            isNetworkConnected = isNetworkConnectedNow(),
+            source = track.source
+        )
+        PlaybackDiagnostics.logPlaybackEvent(
+            logger = logger,
+            category = classified.category,
+            level = if (classified.kind.isRetryable) "WARN" else "ERROR",
+            trackId = track.id,
+            source = track.source,
+            format = track.format,
+            httpCode = classified.httpStatusCode,
+            retryCount = attempt,
+            detail = "Playback recovery evaluated kind=${classified.kind} detail=${classified.technicalDetail}"
+        )
+
+        if (!classified.kind.isRetryable || !isRetryableTrack(track)) {
+            advanceAfterUnrecoverableTrackFailure(track, classified.userMessageVi, requestId)
+            return
+        }
+
+        // 1. Offline / connectivity dropped: suspend cleanly until network returns or timeout
+        if (!isNetworkConnectedNow()) {
+            awaitNetworkRestoreAndResume(
+                track = track,
+                resumePositionMs = resumePositionMs,
+                attempt = attempt,
+                requestId = requestId
+            )
+            return
+        }
+
+        // 2. Try OPUS -> M4A (or other remaining audio candidates) if error suggests format/404/empty stream
+        val currentMedia = currentActiveResolvedMedia
+        if (classified.kind.shouldTryFallbackFormat && currentMedia != null) {
+            val nextCandidate = currentMedia.fallbackCandidates.firstOrNull { candidate ->
+                candidate.streamUrl !in triedCandidateUrisForTrack &&
+                    !PlaybackDiagnostics.isStreamUrlExpiredOrNearExpiry(candidate.expiresAtEpochMs)
+            }
+            if (nextCandidate != null) {
+                triedCandidateUrisForTrack.add(nextCandidate.streamUrl)
+                PlaybackDiagnostics.logPlaybackEvent(
+                    logger = logger,
+                    category = PlaybackFailureCategory.NEWPIPE_EXTRACTOR,
+                    level = "WARN",
+                    trackId = track.id,
+                    source = track.source,
+                    format = nextCandidate.format,
+                    httpCode = classified.httpStatusCode,
+                    retryCount = attempt,
+                    detail = "Switching to fallback audio format ${nextCandidate.format.name} after ${classified.kind}"
+                )
+                playTrackInternal(
+                    track = track,
+                    resetStandby = true,
+                    seekToMs = resumePositionMs,
+                    attempt = attempt,
+                    explicitCandidateOverride = nextCandidate
+                )
+                return
+            }
+        }
+
+        // 3. Bounded retry with exponential backoff + jitter (force re-extraction if expired/403/404)
+        if (attempt < MAX_RETRY_ATTEMPTS) {
+            val nextAttempt = attempt + 1
+            val delayMs = PlaybackDiagnostics.computeBackoffWithJitterMs(
+                attemptIndex = attempt,
+                baseMs = retryBaseDelayMs
+            )
+            if (classified.kind.shouldRefreshUrl && track.source == MusicSource.YOUTUBE_MUSIC) {
+                val videoId = track.youtubeVideoId ?: track.streamUri
+                if (!videoId.isNullOrBlank()) {
+                    youTubeRepository.invalidateCachedStream(videoId)
+                }
+            }
+            PlaybackDiagnostics.logPlaybackEvent(
+                logger = logger,
+                category = classified.category,
+                level = "WARN",
+                trackId = track.id,
+                source = track.source,
+                format = track.format,
+                httpCode = classified.httpStatusCode,
+                retryCount = nextAttempt,
+                detail = "Scheduling retry #$nextAttempt/$MAX_RETRY_ATTEMPTS in ${delayMs}ms (forceRefresh=${classified.kind.shouldRefreshUrl})"
+            )
+            delay(delayMs)
+            if (requestId != activePlaybackRequestId || userPaused || audioFocusSuppressed || released) return
+            if (!isNetworkConnectedNow()) {
+                awaitNetworkRestoreAndResume(track, resumePositionMs, attempt, requestId)
+                return
+            }
+            playTrackInternal(
+                track = track,
+                resetStandby = true,
+                seekToMs = resumePositionMs,
+                attempt = nextAttempt,
+                forceYouTubeRefresh = classified.kind.shouldRefreshUrl
+            )
+            return
+        }
+
+        advanceAfterUnrecoverableTrackFailure(track, classified.userMessageVi, requestId)
+    }
+
+    private fun awaitNetworkRestoreAndResume(
+        track: Track,
+        resumePositionMs: Long,
+        attempt: Int,
+        requestId: Long
+    ) {
+        if (requestId != activePlaybackRequestId || userPaused || audioFocusSuppressed || released) return
+        networkRecoveryJob?.cancel()
+        runCatching {
+            activePlayer.stop()
+            activePlayer.clearMediaItems()
+        }
+        _playbackState.value = _playbackState.value.copy(
+            isPlaying = false,
+            isBuffering = true,
+            errorMessage = "Mất kết nối mạng — đang chờ kết nối lại..."
+        )
+        syncPowerLocks("await_network_${track.id}")
+        networkRecoveryJob = scope.launch {
+            val monitor = networkMonitor
+            val restored = if (monitor != null) {
+                withTimeoutOrNull(networkRestoreWaitTimeoutMs) {
+                    monitor.status.first { it.isConnected }
+                    true
+                } ?: false
+            } else {
+                false
+            }
+            if (requestId != activePlaybackRequestId || userPaused || audioFocusSuppressed || released) return@launch
+            if (restored) {
+                PlaybackDiagnostics.logPlaybackEvent(
+                    logger = logger,
+                    category = PlaybackFailureCategory.NETWORK_HTTP,
+                    level = "INFO",
+                    trackId = track.id,
+                    source = track.source,
+                    format = track.format,
+                    retryCount = attempt,
+                    detail = "Network restored; resuming playback cleanly from ${resumePositionMs}ms"
+                )
+                val expired = PlaybackDiagnostics.isStreamUrlExpiredOrNearExpiry(currentActiveResolvedMedia?.expiresAtEpochMs)
+                playTrackInternal(
+                    track = track,
+                    resetStandby = true,
+                    seekToMs = resumePositionMs,
+                    attempt = attempt.coerceAtMost(MAX_RETRY_ATTEMPTS - 1),
+                    forceYouTubeRefresh = expired
+                )
+            } else {
+                failPlayback("Mất kết nối mạng quá lâu khi phát '${track.title}'. Vui lòng kiểm tra Internet.")
+            }
+        }
+    }
+
+    private fun advanceAfterUnrecoverableTrackFailure(
+        failedTrack: Track,
+        reasonMessage: String,
+        requestId: Long
+    ) {
+        if (requestId != activePlaybackRequestId || userPaused || audioFocusSuppressed || released) return
+        consecutiveTrackFailures++
+        val state = _playbackState.value
+        val nextIdx = if (state.repeatMode != RepeatMode.ONE) {
+            computeNextIndex(state, manualSkip = false)
+        } else {
+            null
+        }
+        val canAutoSkip = consecutiveTrackFailures < MAX_CONSECUTIVE_TRACK_FAILURES && nextIdx != null
+        val displayMsg = if (canAutoSkip) {
+            "Bỏ qua '${failedTrack.title}': $reasonMessage"
+        } else {
+            "Không thể phát '${failedTrack.title}': $reasonMessage"
+        }
+        PlaybackDiagnostics.logPlaybackEvent(
+            logger = logger,
+            category = PlaybackFailureCategory.QUEUE_CROSSFADE,
+            level = "ERROR",
+            trackId = failedTrack.id,
+            source = failedTrack.source,
+            format = failedTrack.format,
+            retryCount = consecutiveTrackFailures,
+            detail = "Track unrecoverable (consecutiveFailures=$consecutiveTrackFailures/$MAX_CONSECUTIVE_TRACK_FAILURES, canAutoSkip=$canAutoSkip): $reasonMessage"
+        )
+        if (canAutoSkip && nextIdx != null) {
+            _playbackState.value = state.copy(
+                currentIndex = nextIdx,
+                errorMessage = displayMsg
+            )
+            playTrackInternal(
+                track = state.queue[nextIdx],
+                resetStandby = true,
+                preserveErrorMessage = true
+            )
+        } else {
+            failPlayback(displayMsg)
         }
     }
 
@@ -946,7 +1429,10 @@ class DualPlayerCrossfadeController(
     internal data class ResolvedPlayableMedia(
         val uri: String,
         val updatedTrack: Track,
-        val mimeType: String? = null
+        val mimeType: String? = null,
+        val fallbackCandidates: List<YouTubeAudioCandidate> = emptyList(),
+        val expiresAtEpochMs: Long? = null,
+        val deferredCacheAction: (suspend () -> Unit)? = null
     )
 
     private fun resolveMimeTypeForTrack(track: Track, rawMime: String?): String? {
@@ -970,7 +1456,8 @@ class DualPlayerCrossfadeController(
 
     private suspend fun resolvePlayableMedia(
         track: Track,
-        isExternalRequest: Boolean = false
+        isExternalRequest: Boolean = false,
+        forceRefresh: Boolean = false
     ): Result<ResolvedPlayableMedia> {
         val candidateLocal = track.localPath
         if (!candidateLocal.isNullOrBlank()) {
@@ -988,7 +1475,12 @@ class DualPlayerCrossfadeController(
         }
         if (track.source == MusicSource.YOUTUBE_MUSIC) {
             val videoId = track.youtubeVideoId ?: track.streamUri
-                ?: return Result.failure(IllegalStateException("Thiếu ID bài hát YouTube Music"))
+                ?: return Result.failure(
+                    PermanentYouTubeTrackException(
+                        kind = PlaybackErrorKind.UNAVAILABLE_PERMANENT,
+                        message = "Thiếu ID bài hát YouTube Music"
+                    )
+                )
             val cached = cacheManager.findValidCachedYouTubeFile(videoId)
             if (cached != null) {
                 val cachedFormat = if (cached.extension.equals("opus", ignoreCase = true) ||
@@ -1002,9 +1494,10 @@ class DualPlayerCrossfadeController(
                 val updated = track.copy(format = cachedFormat, sampleRateHz = cachedSampleRate)
                 return Result.success(ResolvedPlayableMedia(Uri.fromFile(cached).toString(), updated))
             }
-            val resolved = youTubeRepository.resolveAudioStreamUrl(
+            val resolved = streamResolver.resolveAudioStream(
                 videoUrlOrId = videoId,
-                allowRetry = false
+                allowRetry = false,
+                forceRefresh = forceRefresh
             ).getOrElse { err ->
                 return Result.failure(err)
             }
@@ -1035,11 +1528,18 @@ class DualPlayerCrossfadeController(
             }
             if (isExternalRequest) {
                 ioScope.launch { cacheBlock() }
-            } else {
-                cacheYouTubeJob = scope.launch(Dispatchers.IO) { cacheBlock() }
             }
             val containerMime = resolveMimeTypeForTrack(updatedTrack, resolved.mimeType)
-            return Result.success(ResolvedPlayableMedia(resolved.streamUrl, updatedTrack, containerMime))
+            return Result.success(
+                ResolvedPlayableMedia(
+                    uri = resolved.streamUrl,
+                    updatedTrack = updatedTrack,
+                    mimeType = containerMime,
+                    fallbackCandidates = resolved.fallbackCandidates,
+                    expiresAtEpochMs = resolved.expiresAtEpochMs,
+                    deferredCacheAction = if (isExternalRequest) null else cacheBlock
+                )
+            )
         }
         if (track.source == MusicSource.TELEGRAM) {
             val latestTrack = withContext(Dispatchers.IO) {
@@ -1175,24 +1675,34 @@ class DualPlayerCrossfadeController(
     private fun startBufferingWatchdogIfNeeded(
         track: Track? = _playbackState.value.currentTrack,
         seekToMs: Long = _playbackState.value.positionMs,
-        attempt: Int = activeLoadAttempt
+        attempt: Int = activeLoadAttempt,
+        requestId: Long = activePlaybackRequestId
     ) {
         bufferingWatchdogJob?.cancel()
         val target = track ?: return
+        if (userPaused || audioFocusSuppressed || !activePlayer.playWhenReady) return
         val isOnlineStream = target.localPath.isNullOrBlank() &&
             (target.source == MusicSource.TELEGRAM || target.source == MusicSource.YOUTUBE_MUSIC)
         if (!isOnlineStream) return
         bufferingWatchdogJob = scope.launch {
-            delay(BUFFERING_STALL_TIMEOUT_MS)
+            delay(bufferingStallTimeoutMs)
+            if (requestId != activePlaybackRequestId || userPaused || audioFocusSuppressed || !activePlayer.playWhenReady) {
+                return@launch
+            }
             val current = _playbackState.value
             if (current.isBuffering && current.currentTrack?.id == target.id) {
-                if (attempt == 0) {
-                    logger.log("PLAYER", "WARN", "Đệm '${target.title}' bị treo (>7.5s), đang tự thử lại 1 lần...")
-                    playTrackInternal(target, resetStandby = true, seekToMs = seekToMs, attempt = 1)
-                } else {
-                    logger.log("PLAYER", "WARN", "Hết thời gian chờ đệm '${target.title}' sau khi thử lại")
-                    failPlayback("Hết thời gian đệm '${target.title}'. Vui lòng kiểm tra mạng rồi thử lại.")
-                }
+                val stalledMs = if (bufferingStartedAtMs > 0L) System.currentTimeMillis() - bufferingStartedAtMs else bufferingStallTimeoutMs
+                val stallException = RetryableYouTubeExtractionException(
+                    kind = if (!isNetworkConnectedNow()) PlaybackErrorKind.NETWORK_OFFLINE else PlaybackErrorKind.TIMEOUT,
+                    message = "Đệm '${target.title}' bị treo (${stalledMs}ms)"
+                )
+                handleRecoverableTrackError(
+                    track = target,
+                    throwable = stallException,
+                    resumePositionMs = activePlayer.currentPosition.coerceAtLeast(seekToMs).coerceAtLeast(0L),
+                    attempt = attempt,
+                    requestId = requestId
+                )
             }
         }
     }
@@ -1202,23 +1712,102 @@ class DualPlayerCrossfadeController(
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 if (isSlotA != activeSlotA) return
                 _playbackState.value = _playbackState.value.copy(isPlaying = isPlaying)
+                syncPowerLocks(if (isPlaying) "is_playing_true" else "is_playing_false")
+            }
+
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                if (isSlotA != activeSlotA) return
+                when (reason) {
+                    Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST -> {
+                        userPaused = !playWhenReady
+                        if (!playWhenReady) {
+                            audioFocusSuppressed = false
+                            bufferingWatchdogJob?.cancel()
+                            networkRecoveryJob?.cancel()
+                        }
+                    }
+                    Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY -> {
+                        if (!playWhenReady) {
+                            userPaused = true
+                            bufferingWatchdogJob?.cancel()
+                            networkRecoveryJob?.cancel()
+                            PlaybackDiagnostics.logPlaybackEvent(
+                                logger = logger,
+                                category = PlaybackFailureCategory.AUDIO_FOCUS,
+                                level = "INFO",
+                                trackId = _playbackState.value.currentTrack?.id,
+                                source = _playbackState.value.currentTrack?.source,
+                                format = _playbackState.value.currentTrack?.format,
+                                detail = "Playback paused automatically on AUDIO_BECOMING_NOISY (must not auto-resume)"
+                            )
+                        }
+                    }
+                    Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS -> {
+                        audioFocusSuppressed = !playWhenReady
+                        if (!playWhenReady) {
+                            bufferingWatchdogJob?.cancel()
+                        }
+                        PlaybackDiagnostics.logPlaybackEvent(
+                            logger = logger,
+                            category = PlaybackFailureCategory.AUDIO_FOCUS,
+                            level = if (playWhenReady) "INFO" else "WARN",
+                            trackId = _playbackState.value.currentTrack?.id,
+                            source = _playbackState.value.currentTrack?.source,
+                            format = _playbackState.value.currentTrack?.format,
+                            detail = "Audio focus playWhenReady=$playWhenReady"
+                        )
+                    }
+                }
+                syncPowerLocks("playWhenReady_${playWhenReady}_reason_$reason")
+            }
+
+            override fun onPlaybackSuppressionReasonChanged(playbackSuppressionReason: Int) {
+                if (isSlotA != activeSlotA) return
+                val suppressed = playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_TRANSIENT_AUDIO_FOCUS_LOSS ||
+                    playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_UNSUITABLE_AUDIO_OUTPUT
+                audioFocusSuppressed = suppressed
+                if (suppressed) {
+                    bufferingWatchdogJob?.cancel()
+                }
+                PlaybackDiagnostics.logPlaybackEvent(
+                    logger = logger,
+                    category = PlaybackFailureCategory.AUDIO_FOCUS,
+                    level = if (suppressed) "WARN" else "INFO",
+                    trackId = _playbackState.value.currentTrack?.id,
+                    source = _playbackState.value.currentTrack?.source,
+                    format = _playbackState.value.currentTrack?.format,
+                    detail = "Playback suppression reason=$playbackSuppressionReason"
+                )
+                syncPowerLocks("suppression_$playbackSuppressionReason")
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
+                val readyDeferred = if (isSlotA) slotAReadyDeferred else slotBReadyDeferred
+                if (playbackState == Player.STATE_READY) {
+                    readyDeferred?.complete(Result.success(Unit))
+                }
                 if (isSlotA != activeSlotA) return
                 when (playbackState) {
                     Player.STATE_BUFFERING -> {
+                        bufferingStartedAtMs = System.currentTimeMillis()
                         val curTrack = _playbackState.value.currentTrack
                         _playbackState.value = _playbackState.value.copy(isBuffering = true)
                         startBufferingWatchdogIfNeeded(
                             track = curTrack,
                             seekToMs = player.currentPosition.coerceAtLeast(0L),
-                            attempt = activeLoadAttempt
+                            attempt = activeLoadAttempt,
+                            requestId = activePlaybackRequestId
                         )
+                        syncPowerLocks("state_buffering")
                     }
                     Player.STATE_READY -> {
                         bufferingWatchdogJob?.cancel()
+                        consecutiveTrackFailures = 0
                         activeLoadAttempt = 0
+                        val bufMs = if (bufferingStartedAtMs > 0L) {
+                            (System.currentTimeMillis() - bufferingStartedAtMs).coerceAtLeast(0L)
+                        } else null
+                        bufferingStartedAtMs = 0L
                         val dur = player.duration.takeIf { it > 0 }
                             ?: _playbackState.value.currentTrack?.durationMs ?: 0L
                         _playbackProgress.value = _playbackProgress.value.copy(durationMs = dur)
@@ -1226,6 +1815,26 @@ class DualPlayerCrossfadeController(
                             isBuffering = false,
                             durationMs = dur
                         )
+                        val curTrack = _playbackState.value.currentTrack
+                        PlaybackDiagnostics.logPlaybackEvent(
+                            logger = logger,
+                            category = PlaybackFailureCategory.EXOPLAYER_MEDIA3,
+                            level = "INFO",
+                            trackId = curTrack?.id,
+                            source = curTrack?.source,
+                            format = curTrack?.format,
+                            bufferingMs = bufMs,
+                            detail = "ExoPlayer STATE_READY (durationMs=$dur)"
+                        )
+                        // Start smart background cache ONLY after active ExoPlayer is READY (avoids HTTP bandwidth contention)
+                        currentActiveResolvedMedia?.deferredCacheAction?.let { cacheAction ->
+                            currentActiveResolvedMedia = currentActiveResolvedMedia?.copy(deferredCacheAction = null)
+                            cacheYouTubeJob?.cancel()
+                            cacheYouTubeJob = scope.launch(Dispatchers.IO) {
+                                runCatching { cacheAction() }
+                            }
+                        }
+                        syncPowerLocks("state_ready")
                     }
                     Player.STATE_ENDED -> {
                         bufferingWatchdogJob?.cancel()
@@ -1234,8 +1843,9 @@ class DualPlayerCrossfadeController(
                         }
                     }
                     Player.STATE_IDLE -> {
-                        if (activePlayJob?.isActive != true) {
+                        if (activePlayJob?.isActive != true && networkRecoveryJob?.isActive != true) {
                             bufferingWatchdogJob?.cancel()
+                            syncPowerLocks("state_idle")
                         }
                     }
                     else -> Unit
@@ -1272,17 +1882,36 @@ class DualPlayerCrossfadeController(
             }
 
             override fun onPlayerError(error: PlaybackException) {
-                if (isSlotA != activeSlotA) return
+                val readyDeferred = if (isSlotA) slotAReadyDeferred else slotBReadyDeferred
+                readyDeferred?.complete(Result.failure(error))
+                if (isSlotA != activeSlotA) {
+                    PlaybackDiagnostics.logPlaybackEvent(
+                        logger = logger,
+                        category = PlaybackFailureCategory.QUEUE_CROSSFADE,
+                        level = "WARN",
+                        trackId = crossfadingIncomingTrack?.id,
+                        source = crossfadingIncomingTrack?.source,
+                        format = crossfadingIncomingTrack?.format,
+                        detail = "Standby player error during crossfade: ${error.errorCodeName}"
+                    )
+                    return
+                }
                 bufferingWatchdogJob?.cancel()
                 val track = _playbackState.value.currentTrack
-                logger.log("DECODER", "ERROR", "Lỗi phát '${track?.title}': ${error.errorCodeName}")
-                if (track != null && isRetryableTrack(track) && activeLoadAttempt == 0) {
-                    val resumePos = player.currentPosition.coerceAtLeast(0L)
-                    playTrackInternal(track, resetStandby = true, seekToMs = resumePos, attempt = 1)
-                } else {
-                    failPlayback(
-                        error.cause?.message
-                            ?: "Không thể phát '${track?.title ?: "bài hát"}': ${error.errorCodeName}"
+                val resumePos = player.currentPosition.coerceAtLeast(0L)
+                val attemptAtError = activeLoadAttempt
+                val reqId = activePlaybackRequestId
+                if (track == null) {
+                    failPlayback(error.cause?.message ?: error.errorCodeName)
+                    return
+                }
+                scope.launch {
+                    handleRecoverableTrackError(
+                        track = track,
+                        throwable = error,
+                        resumePositionMs = resumePos,
+                        attempt = attemptAtError,
+                        requestId = reqId
                     )
                 }
             }
@@ -1386,40 +2015,101 @@ class DualPlayerCrossfadeController(
     }
 
     private fun triggerCrossfade(fadeMs: Long) {
+        if (userPaused || audioFocusSuppressed) return
         val state = _playbackState.value
         if (state.repeatMode == RepeatMode.ONE) return
         val nextIdx = computeNextIndex(state, manualSkip = false) ?: return
         val nextTrack = state.queue[nextIdx]
+        val requestId = activePlaybackRequestId
         isCrossfading = true
+        syncPowerLocks("crossfade_prepare_${nextTrack.id}")
 
         crossfadeJob?.cancel()
         crossfadeJob = scope.launch {
             val resolvedNext = try {
-                withTimeout(RESOLVE_TIMEOUT_MS) { resolvePlayableMedia(nextTrack).getOrNull() }
+                withTimeout(resolveTimeoutMs) { resolvePlayableMedia(nextTrack).getOrNull() }
             } catch (_: TimeoutCancellationException) {
                 null
             }
-            if (resolvedNext == null) {
+            if (resolvedNext == null || requestId != activePlaybackRequestId || userPaused || audioFocusSuppressed) {
                 isCrossfading = false
+                crossfadingIncomingTrack = null
+                _playbackState.value = _playbackState.value.copy(crossfadeActive = false)
+                syncPowerLocks("crossfade_abort_resolve")
                 return@launch
             }
-            val resolvedNextTrack = resolvedNext.updatedTrack
+            var currentResolvedNext = resolvedNext
+            var resolvedNextTrack = resolvedNext.updatedTrack
             val outgoing = activePlayer
             val incoming = standbyPlayer
+            val incomingIsSlotA = !activeSlotA
             val incomingProcessor = standbyEqProcessor
             crossfadingIncomingTrack = resolvedNextTrack
             val crossfadePrefs = settingsDataStore.preferencesFlow.first()
             applyTrackDspSettings(resolvedNextTrack, crossfadePrefs.eqState, targetProcessor = incomingProcessor)
 
-            incoming.volume = 0f
-            incoming.setMediaItem(buildMediaItem(resolvedNextTrack, resolvedNext.uri, resolvedNext.mimeType))
-            incoming.prepare()
-            incoming.play()
+            val standbyPrepared = prepareStandbyAndAwaitReady(
+                incoming = incoming,
+                incomingIsSlotA = incomingIsSlotA,
+                resolvedNext = currentResolvedNext,
+                requestId = requestId
+            )
+            if (standbyPrepared.isFailure && currentResolvedNext.fallbackCandidates.isNotEmpty() && requestId == activePlaybackRequestId) {
+                val fallback = currentResolvedNext.fallbackCandidates.first()
+                val fallbackTrack = resolvedNextTrack.copy(
+                    format = fallback.format,
+                    bitrateKbps = fallback.bitrateKbps,
+                    sampleRateHz = fallback.sampleRateHz,
+                    fileName = "${resolvedNextTrack.title}.${fallback.format.extension}"
+                )
+                currentResolvedNext = currentResolvedNext.copy(
+                    uri = fallback.streamUrl,
+                    updatedTrack = fallbackTrack,
+                    mimeType = resolveMimeTypeForTrack(fallbackTrack, fallback.mimeType),
+                    expiresAtEpochMs = fallback.expiresAtEpochMs
+                )
+                resolvedNextTrack = fallbackTrack
+                crossfadingIncomingTrack = fallbackTrack
+                applyTrackDspSettings(fallbackTrack, crossfadePrefs.eqState, targetProcessor = incomingProcessor)
+                val fallbackAttempt = prepareStandbyAndAwaitReady(
+                    incoming = incoming,
+                    incomingIsSlotA = incomingIsSlotA,
+                    resolvedNext = currentResolvedNext,
+                    requestId = requestId
+                )
+                if (fallbackAttempt.isFailure) {
+                    abortCrossfadeCleanly(outgoing, incoming, "fallback_failed")
+                    return@launch
+                }
+            } else if (standbyPrepared.isFailure) {
+                abortCrossfadeCleanly(outgoing, incoming, "standby_not_ready")
+                return@launch
+            }
 
+            if (requestId != activePlaybackRequestId || userPaused || audioFocusSuppressed) {
+                abortCrossfadeCleanly(outgoing, incoming, "interrupted_before_fade")
+                return@launch
+            }
+
+            incoming.play()
             _playbackState.value = _playbackState.value.copy(crossfadeActive = true)
+            PlaybackDiagnostics.logPlaybackEvent(
+                logger = logger,
+                category = PlaybackFailureCategory.QUEUE_CROSSFADE,
+                level = "INFO",
+                trackId = resolvedNextTrack.id,
+                source = resolvedNextTrack.source,
+                format = resolvedNextTrack.format,
+                detail = "Crossfade started (${fadeMs}ms) from '${state.currentTrack?.title}' to '${resolvedNextTrack.title}'"
+            )
+
             val steps = 20
             val stepDelay = (fadeMs / steps).coerceAtLeast(40L)
             for (i in 1..steps) {
+                if (requestId != activePlaybackRequestId || userPaused || audioFocusSuppressed || incoming.playerError != null) {
+                    abortCrossfadeCleanly(outgoing, incoming, "interrupted_mid_fade")
+                    return@launch
+                }
                 val t = i.toFloat() / steps
                 val angle = t * (Math.PI / 2.0)
                 outgoing.volume = cos(angle).toFloat()
@@ -1427,14 +2117,24 @@ class DualPlayerCrossfadeController(
                 delay(stepDelay)
             }
 
-            outgoing.stop()
-            outgoing.clearMediaItems()
-            outgoing.volume = 1f
+            if (requestId != activePlaybackRequestId || incoming.playerError != null) {
+                abortCrossfadeCleanly(outgoing, incoming, "failed_before_commit")
+                return@launch
+            }
+
+            // Hand off active slot & MediaSession BEFORE stopping outgoing player so notification never flashes STATE_IDLE
             incoming.volume = 1f
+            currentActiveResolvedMedia = currentResolvedNext
+            triedCandidateUrisForTrack.clear()
+            triedCandidateUrisForTrack.add(currentResolvedNext.uri)
             activeSlotA = !activeSlotA
             isCrossfading = false
             crossfadingIncomingTrack = null
             onActivePlayerChanged?.invoke(activePlayer)
+
+            outgoing.stop()
+            outgoing.clearMediaItems()
+            outgoing.volume = 1f
 
             val updatedTimerLeft = if (_playbackState.value.sleepTimerMode == SleepTimerMode.AFTER_N_TRACKS) {
                 (_playbackState.value.sleepTimerRemainingTracks - 1).coerceAtLeast(1)
@@ -1460,6 +2160,14 @@ class DualPlayerCrossfadeController(
             val outgoingTrack = state.currentTrack
             sessionTrackedId = resolvedNextTrack.id
             sessionOutcomeRecorded = false
+            currentResolvedNext.deferredCacheAction?.let { cacheAction ->
+                currentActiveResolvedMedia = currentActiveResolvedMedia?.copy(deferredCacheAction = null)
+                cacheYouTubeJob?.cancel()
+                cacheYouTubeJob = scope.launch(Dispatchers.IO) {
+                    runCatching { cacheAction() }
+                }
+            }
+            syncPowerLocks("crossfade_complete_${resolvedNextTrack.id}")
             launch(Dispatchers.IO) {
                 if (outgoingTrack != null) {
                     behaviorStore?.recordTrackOutcome(outgoingTrack, completed = true, skippedEarly = false)
@@ -1467,6 +2175,59 @@ class DualPlayerCrossfadeController(
                 trackDao.markPlayed(resolvedNextTrack.id, System.currentTimeMillis())
             }
         }
+    }
+
+    private suspend fun prepareStandbyAndAwaitReady(
+        incoming: ExoPlayer,
+        incomingIsSlotA: Boolean,
+        resolvedNext: ResolvedPlayableMedia,
+        requestId: Long
+    ): Result<Unit> {
+        val deferred = CompletableDeferred<Result<Unit>>()
+        if (incomingIsSlotA) slotAReadyDeferred = deferred else slotBReadyDeferred = deferred
+        incoming.volume = 0f
+        incoming.playWhenReady = false
+        incoming.setMediaItem(buildMediaItem(resolvedNext.updatedTrack, resolvedNext.uri, resolvedNext.mimeType))
+        incoming.prepare()
+        if (incoming.playbackState == Player.STATE_READY) {
+            deferred.complete(Result.success(Unit))
+        } else if (incoming.playerError != null) {
+            deferred.complete(Result.failure(incoming.playerError!!))
+        }
+        val awaited = withTimeoutOrNull(crossfadeReadyTimeoutMs) {
+            deferred.await()
+        }
+        if (incomingIsSlotA) {
+            if (slotAReadyDeferred === deferred) slotAReadyDeferred = null
+        } else {
+            if (slotBReadyDeferred === deferred) slotBReadyDeferred = null
+        }
+        if (requestId != activePlaybackRequestId) {
+            return Result.failure(IllegalStateException("Crossfade superseded"))
+        }
+        return awaited ?: Result.failure(IllegalStateException("Standby crossfade preparation timed out"))
+    }
+
+    private fun abortCrossfadeCleanly(outgoing: ExoPlayer, incoming: ExoPlayer, reason: String) {
+        runCatching {
+            incoming.stop()
+            incoming.clearMediaItems()
+            incoming.volume = 1f
+        }
+        outgoing.volume = 1f
+        isCrossfading = false
+        crossfadingIncomingTrack = null
+        _playbackState.value = _playbackState.value.copy(crossfadeActive = false)
+        PlaybackDiagnostics.logPlaybackEvent(
+            logger = logger,
+            category = PlaybackFailureCategory.QUEUE_CROSSFADE,
+            level = "WARN",
+            trackId = _playbackState.value.currentTrack?.id,
+            source = _playbackState.value.currentTrack?.source,
+            format = _playbackState.value.currentTrack?.format,
+            detail = "Crossfade aborted ($reason); kept outgoing track active"
+        )
+        syncPowerLocks("crossfade_aborted_$reason")
     }
 
     private fun computeNextIndex(state: PlaybackState, manualSkip: Boolean): Int? {
@@ -1491,10 +2252,14 @@ class DualPlayerCrossfadeController(
      * the Application-scoped ExoPlayer instance so UI/service/widgets can resume later cleanly.
      */
     fun stopPlayback() {
+        userPaused = true
+        activePlaybackRequestId = playbackRequestCounter.incrementAndGet()
         activePlayJob?.cancel()
         activePlayJob = null
         bufferingWatchdogJob?.cancel()
         bufferingWatchdogJob = null
+        networkRecoveryJob?.cancel()
+        networkRecoveryJob = null
         cacheYouTubeJob?.cancel()
         cacheYouTubeJob = null
         crossfadeJob?.cancel()
@@ -1505,6 +2270,7 @@ class DualPlayerCrossfadeController(
         replayGainJob = null
         isCrossfading = false
         crossfadingIncomingTrack = null
+        currentActiveResolvedMedia = null
         activeLoadAttempt = 0
         runCatching {
             activePlayer.stop()
@@ -1525,6 +2291,7 @@ class DualPlayerCrossfadeController(
             crossfadeActive = false,
             positionMs = 0L
         )
+        syncPowerLocks("stop_playback")
     }
 
     internal fun clearStandbyIfIdle() {
@@ -1541,14 +2308,18 @@ class DualPlayerCrossfadeController(
     fun release() {
         if (released) return
         released = true
+        activePlaybackRequestId = playbackRequestCounter.incrementAndGet()
         activePlayJob?.cancel()
         bufferingWatchdogJob?.cancel()
+        networkRecoveryJob?.cancel()
         cacheYouTubeJob?.cancel()
         crossfadeJob?.cancel()
         autoQueueJob?.cancel()
         replayGainJob?.cancel()
+        networkObserverJob?.cancel()
         tickerJob?.cancel()
         sleepTimerJob?.cancel()
+        powerLockHelper.releaseAll("controller_release")
         scope.cancel()
         mainHandler.removeCallbacksAndMessages(null)
         playerA.release()
@@ -1562,6 +2333,11 @@ class DualPlayerCrossfadeController(
         const val HTTP_READ_TIMEOUT_MS = 8_000
         const val RESOLVE_TIMEOUT_MS = 7_500L
         const val BUFFERING_STALL_TIMEOUT_MS = 7_500L
+        const val RETRY_BASE_BACKOFF_MS = 600L
+        const val NETWORK_RESTORE_WAIT_TIMEOUT_MS = 45_000L
+        const val CROSSFADE_READY_TIMEOUT_MS = 4_000L
+        const val MAX_RETRY_ATTEMPTS = 3
+        const val MAX_CONSECUTIVE_TRACK_FAILURES = 3
         const val SLEEP_FADEOUT_DURATION_MS = 30_000L
 
         const val EXTRA_URI = "uri"

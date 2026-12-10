@@ -1,5 +1,10 @@
 package com.laughing.musicplayer.data.youtube
 
+import com.laughing.musicplayer.audio.PermanentYouTubeTrackException
+import com.laughing.musicplayer.audio.PlaybackDiagnostics
+import com.laughing.musicplayer.audio.PlaybackErrorKind
+import com.laughing.musicplayer.audio.PlaybackFailureCategory
+import com.laughing.musicplayer.audio.RetryableYouTubeExtractionException
 import com.laughing.musicplayer.core.model.AudioFormat
 import com.laughing.musicplayer.core.model.DownloadStatus
 import com.laughing.musicplayer.core.model.MusicSource
@@ -10,6 +15,8 @@ import com.laughing.musicplayer.core.util.VietnameseTextNormalizer
 import com.laughing.musicplayer.data.local.TrackDao
 import com.laughing.musicplayer.data.local.toEntity
 import com.laughing.musicplayer.integrations.NetworkProxyManager
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
@@ -90,14 +97,30 @@ data class YouTubeMoodExploreData(
     val playlists: List<YouTubeCollectionResult> = emptyList()
 )
 
+interface YouTubeAudioStreamResolver {
+    suspend fun resolveAudioStream(
+        videoUrlOrId: String,
+        allowRetry: Boolean = true,
+        forceRefresh: Boolean = false
+    ): Result<ResolvedYouTubeStream>
+}
+
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 class YouTubeMusicRepository(
     private val proxyManager: NetworkProxyManager,
     private val trackDao: TrackDao,
-    private val logger: ActivityLogger
-) {
+    private val logger: ActivityLogger,
+    private val clockMs: () -> Long = { System.currentTimeMillis() },
+    private val customStreamFetcher: (suspend (String) -> Result<ResolvedYouTubeStream>)? = null
+) : YouTubeAudioStreamResolver {
     private data class CachedRelatedBatch(
         val tracks: List<Track>,
         val fetchedAtMs: Long
+    )
+
+    private data class CachedResolvedStream(
+        val stream: ResolvedYouTubeStream,
+        val cachedAtMs: Long
     )
 
     @Volatile
@@ -109,6 +132,14 @@ class YouTubeMusicRepository(
             return size > MAX_RELATED_CACHE_ENTRIES
         }
     }
+    private val streamCacheLock = Any()
+    private val streamCache = object : LinkedHashMap<String, CachedResolvedStream>(32, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CachedResolvedStream>?): Boolean {
+            return size > MAX_STREAM_CACHE_ENTRIES
+        }
+    }
+    private val inFlightStreamMutex = Mutex()
+    private val inFlightStreams = HashMap<String, Deferred<Result<ResolvedYouTubeStream>>>()
     private val relatedFetchMutex = Mutex()
     @Volatile
     private var lastDiscoveryRequestAtMs = 0L
@@ -529,102 +560,324 @@ class YouTubeMusicRepository(
         return mergedDomain
     }
 
+    override suspend fun resolveAudioStream(
+        videoUrlOrId: String,
+        allowRetry: Boolean,
+        forceRefresh: Boolean
+    ): Result<ResolvedYouTubeStream> = resolveAudioStreamUrl(
+        videoUrlOrId = videoUrlOrId,
+        allowRetry = allowRetry,
+        forceRefresh = forceRefresh
+    )
+
     suspend fun resolveAudioStreamUrl(
         videoUrlOrId: String,
-        allowRetry: Boolean = true
+        allowRetry: Boolean = true,
+        forceRefresh: Boolean = false
     ): Result<ResolvedYouTubeStream> = withContext(Dispatchers.IO) {
-        val attemptBlock: suspend () -> Result<ResolvedYouTubeStream> = {
-            try {
-                withTimeout(STREAM_FETCH_TIMEOUT_MS) {
-                    proxyManager.refreshHttpClient()
-                    ensureInitialized()
-                    val fullUrl = if (videoUrlOrId.startsWith("http")) {
-                        videoUrlOrId
-                    } else {
-                        "https://www.youtube.com/watch?v=$videoUrlOrId"
-                    }
-                    val streamExtractor: StreamExtractor = ServiceList.YouTube.getStreamExtractor(fullUrl)
-                    runInterruptible { streamExtractor.fetchPage() }
-                    val bestAudio = selectBestOpusFirstStream(streamExtractor.audioStreams)
-                        ?: throw IllegalStateException("Không tìm thấy luồng âm thanh hỗ trợ cho video này")
+        val fullUrl = if (videoUrlOrId.startsWith("http")) {
+            videoUrlOrId
+        } else {
+            "https://www.youtube.com/watch?v=$videoUrlOrId"
+        }
+        val videoId = extractVideoId(fullUrl).ifBlank { videoUrlOrId.trim() }
 
-                    val mime = bestAudio.format?.mimeType.orEmpty()
-                    val isOpus = isOpusStreamCandidate(
-                        codec = bestAudio.codec,
-                        mimeType = mime,
-                        formatName = bestAudio.format?.name,
-                        mediaFormat = bestAudio.format
-                    )
-                    val format = if (isOpus) AudioFormat.OPUS else AudioFormat.M4A
-                    val sampleRateHz = if (format == AudioFormat.OPUS) 48000 else 44100
-                    val bitrateKbps = bestAudio.averageBitrate
-                        .takeIf { it > 0 }
-                        ?: bestAudio.bitrate.takeIf { it > 0 }?.div(1000)
-                        ?: if (isOpus) 96 else 64
-                    val durationSeconds = runCatching { streamExtractor.length }.getOrDefault(0L).coerceAtLeast(0L)
-                    val artworkUrl = runCatching {
-                        streamExtractor.thumbnails.maxByOrNull { it.width }?.url
-                    }.getOrNull()
-                    val videoId = extractVideoId(fullUrl)
-                    val relatedRaw = runCatching {
-                        streamExtractor.relatedItems?.items
-                            ?.filterIsInstance<StreamInfoItem>()
-                            .orEmpty()
-                            .filter { isPlayableSearchStreamItem(it) }
-                            .map { mapStreamItemToTrack(it, albumName = "YouTube Radio") }
-                            .filter { it.youtubeVideoId != videoId && it.id != "yt_$videoId" }
-                            .distinctBy { "${it.title.lowercase()}|${it.artist.lowercase()}" }
-                            .take(30)
-                    }.getOrDefault(emptyList())
-                    if (relatedRaw.isNotEmpty() && videoId.isNotBlank()) {
-                        putRelatedCache(videoId, relatedRaw)
-                    }
+        if (forceRefresh) {
+            invalidateCachedStream(videoId)
+        } else {
+            getValidCachedStream(videoId)?.let { cached ->
+                PlaybackDiagnostics.logPlaybackEvent(
+                    logger = logger,
+                    category = PlaybackFailureCategory.NEWPIPE_EXTRACTOR,
+                    level = "INFO",
+                    trackId = "yt_$videoId",
+                    source = MusicSource.YOUTUBE_MUSIC,
+                    format = cached.format,
+                    detail = "Reused valid cached YouTube stream URL (fallbacks=${cached.fallbackCandidates.size})",
+                    redactedTarget = PlaybackDiagnostics.redactStreamUrlForLogs(cached.streamUrl, cached.expiresAtEpochMs)
+                )
+                return@withContext Result.success(cached.copy(fromStreamCache = true))
+            }
+        }
 
-                    logger.log(
-                        "YOUTUBE",
-                        "INFO",
-                        "Đã chọn luồng audio-only ${format.extension.uppercase()} ($bitrateKbps kbps, ${sampleRateHz}Hz, mime=${mime.ifBlank { "n/a" }})"
-                    )
-                    Result.success(
-                        ResolvedYouTubeStream(
-                            streamUrl = bestAudio.content,
-                            format = format,
-                            bitrateKbps = bitrateKbps,
-                            sampleRateHz = sampleRateHz,
-                            mimeType = mime.ifBlank { if (isOpus) "audio/webm" else "audio/mp4" },
-                            durationMs = durationSeconds * 1000L,
-                            artworkUrl = artworkUrl,
-                            relatedTracks = relatedRaw
-                        )
+        val deferred = inFlightStreamMutex.withLock {
+            if (!forceRefresh) {
+                getValidCachedStream(videoId)?.let { cached ->
+                    return@withContext Result.success(cached.copy(fromStreamCache = true))
+                }
+            }
+            val existing = inFlightStreams[videoId]
+            if (existing != null && existing.isActive && !forceRefresh) {
+                existing
+            } else {
+                val created = async {
+                    resolveAudioStreamInternal(
+                        videoId = videoId,
+                        fullUrl = fullUrl,
+                        allowRetry = allowRetry
                     )
                 }
-            } catch (_: TimeoutCancellationException) {
-                logger.log("YOUTUBE", "WARN", "Hết thời gian lấy luồng âm thanh YouTube (quá 7.5 giây)")
-                Result.failure(IOException("Hết thời gian tải luồng YouTube"))
-            } catch (_: SocketTimeoutException) {
-                logger.log("YOUTUBE", "WARN", "Timeout socket khi tải luồng YouTube")
-                Result.failure(IOException("Hết thời gian kết nối YouTube"))
-            } catch (err: Exception) {
-                if (err is kotlinx.coroutines.CancellationException) throw err
-                val rawMsg = err.message.orEmpty()
-                val friendly = if (isLoginRequiredError(rawMsg)) {
-                    IOException("YouTube yêu cầu đăng nhập. Vui lòng vào Cài đặt > Nguồn nhạc > Đăng nhập YouTube.")
-                } else err
-                logger.log("YOUTUBE", "ERROR", "Lỗi trích xuất luồng YouTube: ${err.message}")
-                Result.failure(friendly)
+                inFlightStreams[videoId] = created
+                created
+            }
+        }
+
+        try {
+            val result = deferred.await()
+            result.onSuccess { resolved ->
+                if (resolved.streamUrl.isNotBlank() &&
+                    !PlaybackDiagnostics.isStreamUrlExpiredOrNearExpiry(
+                        expiresAtEpochMs = resolved.expiresAtEpochMs,
+                        nowEpochMs = clockMs(),
+                        safetyMarginMs = STREAM_EXPIRY_SAFETY_MARGIN_MS
+                    )
+                ) {
+                    putCachedStream(videoId, resolved)
+                }
+            }
+            result
+        } finally {
+            inFlightStreamMutex.withLock {
+                if (inFlightStreams[videoId] === deferred) {
+                    inFlightStreams.remove(videoId)
+                }
+            }
+        }
+    }
+
+    private suspend fun resolveAudioStreamInternal(
+        videoId: String,
+        fullUrl: String,
+        allowRetry: Boolean
+    ): Result<ResolvedYouTubeStream> {
+        val attemptBlock: suspend () -> Result<ResolvedYouTubeStream> = {
+            if (customStreamFetcher != null) {
+                customStreamFetcher.invoke(videoId)
+            } else {
+                extractWithNewPipe(videoId, fullUrl)
             }
         }
 
         if (!allowRetry) {
-            return@withContext attemptBlock()
+            return attemptBlock()
         }
-        executeWithSingleRetry(
-            shouldRetry = { err -> !isLoginRequiredError(err.message.orEmpty()) },
+        return executeWithSingleRetry(
+            shouldRetry = { err ->
+                val classified = PlaybackDiagnostics.classifyPlaybackError(err)
+                classified.kind.isRetryable
+            },
             onRetryLog = {
-                logger.log("YOUTUBE", "WARN", "Trích xuất luồng YouTube chậm/lỗi, đang tự thử lại 1 lần...")
+                PlaybackDiagnostics.logPlaybackEvent(
+                    logger = logger,
+                    category = PlaybackFailureCategory.NEWPIPE_EXTRACTOR,
+                    level = "WARN",
+                    trackId = "yt_$videoId",
+                    source = MusicSource.YOUTUBE_MUSIC,
+                    format = null,
+                    retryCount = 1,
+                    detail = "Extraction transient failure; performing single extraction retry"
+                )
             },
             block = attemptBlock
         )
+    }
+
+    private suspend fun extractWithNewPipe(
+        videoId: String,
+        fullUrl: String
+    ): Result<ResolvedYouTubeStream> {
+        return try {
+            withTimeout(STREAM_FETCH_TIMEOUT_MS) {
+                proxyManager.refreshHttpClient()
+                ensureInitialized()
+                val streamExtractor: StreamExtractor = ServiceList.YouTube.getStreamExtractor(fullUrl)
+                runInterruptible { streamExtractor.fetchPage() }
+                val orderedAudioStreams = selectAudioCandidatesOpusFirst(streamExtractor.audioStreams)
+                val candidates = orderedAudioStreams.mapNotNull { stream ->
+                    toAudioCandidate(stream)
+                }
+                val primary = candidates.firstOrNull()
+                    ?: throw PermanentYouTubeTrackException(
+                        kind = PlaybackErrorKind.UNAVAILABLE_PERMANENT,
+                        message = "Không tìm thấy luồng âm thanh hỗ trợ cho video này"
+                    )
+                val fallbacks = candidates.drop(1)
+                val durationSeconds = runCatching { streamExtractor.length }.getOrDefault(0L).coerceAtLeast(0L)
+                val artworkUrl = runCatching {
+                    streamExtractor.thumbnails.maxByOrNull { it.width }?.url
+                }.getOrNull()
+                val relatedRaw = runCatching {
+                    streamExtractor.relatedItems?.items
+                        ?.filterIsInstance<StreamInfoItem>()
+                        .orEmpty()
+                        .filter { isPlayableSearchStreamItem(it) }
+                        .map { mapStreamItemToTrack(it, albumName = "YouTube Radio") }
+                        .filter { it.youtubeVideoId != videoId && it.id != "yt_$videoId" }
+                        .distinctBy { "${it.title.lowercase()}|${it.artist.lowercase()}" }
+                        .take(30)
+                }.getOrDefault(emptyList())
+                if (relatedRaw.isNotEmpty() && videoId.isNotBlank()) {
+                    putRelatedCache(videoId, relatedRaw)
+                }
+
+                PlaybackDiagnostics.logPlaybackEvent(
+                    logger = logger,
+                    category = PlaybackFailureCategory.NEWPIPE_EXTRACTOR,
+                    level = "INFO",
+                    trackId = "yt_$videoId",
+                    source = MusicSource.YOUTUBE_MUSIC,
+                    format = primary.format,
+                    detail = "Extracted audio-only ${primary.format.extension.uppercase()} (${primary.bitrateKbps} kbps, ${primary.sampleRateHz}Hz, fallbacks=${fallbacks.size})",
+                    redactedTarget = PlaybackDiagnostics.redactStreamUrlForLogs(primary.streamUrl, primary.expiresAtEpochMs)
+                )
+                Result.success(
+                    ResolvedYouTubeStream(
+                        streamUrl = primary.streamUrl,
+                        format = primary.format,
+                        bitrateKbps = primary.bitrateKbps,
+                        sampleRateHz = primary.sampleRateHz,
+                        mimeType = primary.mimeType,
+                        durationMs = durationSeconds * 1000L,
+                        artworkUrl = artworkUrl,
+                        relatedTracks = relatedRaw,
+                        fallbackCandidates = fallbacks,
+                        expiresAtEpochMs = primary.expiresAtEpochMs,
+                        fromStreamCache = false
+                    )
+                )
+            }
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (timeout: TimeoutCancellationException) {
+            PlaybackDiagnostics.logPlaybackEvent(
+                logger = logger,
+                category = PlaybackFailureCategory.NEWPIPE_EXTRACTOR,
+                level = "WARN",
+                trackId = "yt_$videoId",
+                source = MusicSource.YOUTUBE_MUSIC,
+                format = null,
+                detail = "Timed out extracting YouTube audio stream (>7.5s)"
+            )
+            Result.failure(
+                RetryableYouTubeExtractionException(
+                    kind = PlaybackErrorKind.TIMEOUT,
+                    message = "Hết thời gian tải luồng YouTube",
+                    cause = timeout
+                )
+            )
+        } catch (socketTimeout: SocketTimeoutException) {
+            PlaybackDiagnostics.logPlaybackEvent(
+                logger = logger,
+                category = PlaybackFailureCategory.NETWORK_HTTP,
+                level = "WARN",
+                trackId = "yt_$videoId",
+                source = MusicSource.YOUTUBE_MUSIC,
+                format = null,
+                detail = "Socket timeout extracting YouTube audio stream"
+            )
+            Result.failure(
+                RetryableYouTubeExtractionException(
+                    kind = PlaybackErrorKind.TIMEOUT,
+                    message = "Hết thời gian kết nối YouTube",
+                    cause = socketTimeout
+                )
+            )
+        } catch (err: Exception) {
+            val classified = PlaybackDiagnostics.classifyPlaybackError(err)
+            PlaybackDiagnostics.logPlaybackEvent(
+                logger = logger,
+                category = classified.category,
+                level = "ERROR",
+                trackId = "yt_$videoId",
+                source = MusicSource.YOUTUBE_MUSIC,
+                format = null,
+                httpCode = classified.httpStatusCode,
+                detail = "YouTube extraction error (${classified.kind}): ${classified.technicalDetail}"
+            )
+            val mappedErr: Throwable = if (!classified.kind.isRetryable) {
+                PermanentYouTubeTrackException(
+                    kind = classified.kind,
+                    message = classified.userMessageVi,
+                    cause = err
+                )
+            } else {
+                RetryableYouTubeExtractionException(
+                    kind = classified.kind,
+                    httpCode = classified.httpStatusCode,
+                    message = classified.userMessageVi,
+                    cause = err
+                )
+            }
+            Result.failure(mappedErr)
+        }
+    }
+
+    private fun toAudioCandidate(stream: AudioStream): YouTubeAudioCandidate? {
+        val url = stream.content?.takeIf { it.isNotBlank() } ?: return null
+        val mime = stream.format?.mimeType.orEmpty()
+        val isOpus = isOpusStreamCandidate(
+            codec = stream.codec,
+            mimeType = mime,
+            formatName = stream.format?.name,
+            mediaFormat = stream.format
+        )
+        val format = if (isOpus) AudioFormat.OPUS else AudioFormat.M4A
+        val sampleRateHz = if (format == AudioFormat.OPUS) 48000 else 44100
+        val bitrateKbps = stream.averageBitrate
+            .takeIf { it > 0 }
+            ?: stream.bitrate.takeIf { it > 0 }?.div(1000)
+            ?: if (isOpus) 96 else 64
+        val expiresAt = PlaybackDiagnostics.parseGoogleVideoExpireMs(url)
+        return YouTubeAudioCandidate(
+            streamUrl = url,
+            format = format,
+            bitrateKbps = bitrateKbps,
+            sampleRateHz = sampleRateHz,
+            mimeType = mime.ifBlank { if (isOpus) "audio/webm" else "audio/mp4" },
+            expiresAtEpochMs = expiresAt
+        )
+    }
+
+    fun getValidCachedStream(videoId: String): ResolvedYouTubeStream? {
+        if (videoId.isBlank()) return null
+        val now = clockMs()
+        synchronized(streamCacheLock) {
+            val entry = streamCache[videoId] ?: return null
+            val expiredByParam = PlaybackDiagnostics.isStreamUrlExpiredOrNearExpiry(
+                expiresAtEpochMs = entry.stream.expiresAtEpochMs,
+                nowEpochMs = now,
+                safetyMarginMs = STREAM_EXPIRY_SAFETY_MARGIN_MS
+            )
+            val expiredByAge = now - entry.cachedAtMs >= STREAM_CACHE_TTL_MS
+            if (expiredByParam || expiredByAge) {
+                streamCache.remove(videoId)
+                return null
+            }
+            return entry.stream
+        }
+    }
+
+    fun invalidateCachedStream(videoId: String) {
+        if (videoId.isBlank()) return
+        synchronized(streamCacheLock) {
+            streamCache.remove(videoId)
+        }
+    }
+
+    fun clearStreamCache() {
+        synchronized(streamCacheLock) {
+            streamCache.clear()
+        }
+    }
+
+    private fun putCachedStream(videoId: String, stream: ResolvedYouTubeStream) {
+        if (videoId.isBlank()) return
+        synchronized(streamCacheLock) {
+            streamCache[videoId] = CachedResolvedStream(
+                stream = stream,
+                cachedAtMs = clockMs()
+            )
+        }
     }
 
     private fun isLoginRequiredError(rawMsg: String): Boolean {
@@ -865,6 +1118,9 @@ class YouTubeMusicRepository(
         const val MIN_ANTI_BAN_INTERVAL_MS = 1_200L
         const val RELATED_CACHE_TTL_MS = 30L * 60L * 1000L
         const val MAX_RELATED_CACHE_ENTRIES = 48
+        const val STREAM_CACHE_TTL_MS = 20L * 60L * 1000L
+        const val STREAM_EXPIRY_SAFETY_MARGIN_MS = 90_000L
+        const val MAX_STREAM_CACHE_ENTRIES = 24
         const val YOUTUBE_SEARCH_MAX_RESULTS = 50
         private const val DEFAULT_SINGLE_PAGE_MAX_RESULTS = 20
         private const val MAX_CONTINUATION_PAGES = 5
@@ -1050,9 +1306,9 @@ class YouTubeMusicRepository(
                 formatName.orEmpty().contains("m4a", ignoreCase = true)
         }
 
-        internal fun selectBestOpusFirstStream(
+        internal fun selectAudioCandidatesOpusFirst(
             streams: List<AudioStream>
-        ): AudioStream? {
+        ): List<AudioStream> {
             return streams
                 .filter { !it.content.isNullOrBlank() }
                 .sortedWith(
@@ -1074,10 +1330,23 @@ class YouTubeMusicRepository(
                         }
                     }.thenByDescending { it.averageBitrate.coerceAtLeast(it.bitrate) }
                 )
-                .firstOrNull()
+                .distinctBy { it.content }
         }
+
+        internal fun selectBestOpusFirstStream(
+            streams: List<AudioStream>
+        ): AudioStream? = selectAudioCandidatesOpusFirst(streams).firstOrNull()
     }
 }
+
+data class YouTubeAudioCandidate(
+    val streamUrl: String,
+    val format: AudioFormat,
+    val bitrateKbps: Int,
+    val sampleRateHz: Int,
+    val mimeType: String,
+    val expiresAtEpochMs: Long? = null
+)
 
 data class ResolvedYouTubeStream(
     val streamUrl: String,
@@ -1087,5 +1356,8 @@ data class ResolvedYouTubeStream(
     val mimeType: String,
     val durationMs: Long,
     val artworkUrl: String?,
-    val relatedTracks: List<Track> = emptyList()
+    val relatedTracks: List<Track> = emptyList(),
+    val fallbackCandidates: List<YouTubeAudioCandidate> = emptyList(),
+    val expiresAtEpochMs: Long? = null,
+    val fromStreamCache: Boolean = false
 )

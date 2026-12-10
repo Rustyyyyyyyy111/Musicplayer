@@ -195,7 +195,7 @@ flowchart TB
     └── src/
         ├── androidTest/java/com/laughing/musicplayer/
         │   └── ExampleInstrumentedTest.kt
-        ├── test/java/com/laughing/musicplayer/    # Unit & Robolectric test suites (14 files)
+        ├── test/java/com/laughing/musicplayer/    # Unit & Robolectric test suites (16 files)
         └── main/
             ├── AndroidManifest.xml                # Permissions, services, widgets, FileProvider, Auto/Cast meta
             ├── res/
@@ -206,22 +206,24 @@ flowchart TB
             │   └── xml/                           # automotive_app_desc, backup/extraction rules, file_paths, widget XMLs
             └── java/com/laughing/musicplayer/
                 ├── MainActivity.kt                # Single-activity Compose host & type-safe NavHost
-                ├── MusicPlayerApplication.kt      # Application + AppContainer manual DI graph
-                ├── audio/                         # Playback, DSP, MediaLibraryService, Voice, Cast
+                ├── MusicPlayerApplication.kt      # Application + AppContainer manual DI graph & background queue fallback
+                ├── audio/                         # Playback, DSP, MediaLibraryService, Locks, Diagnostics, Voice, Cast
                 │   ├── BiquadEqAudioProcessor.kt
                 │   ├── CastPlaybackCoordinator.kt
                 │   ├── DualPlayerCrossfadeController.kt
                 │   ├── MusicLibraryService.kt
+                │   ├── PlaybackDiagnostics.kt
+                │   ├── PlaybackPowerLockHelper.kt
                 │   └── VoicePlaybackResolver.kt
                 ├── core/
                 │   ├── model/MusicModels.kt       # Domain models, enums, AudioQualityDisplay
-                │   └── util/                      # Logger, format/duplicate/ReplayGain/Vietnamese/KeyStore utils
+                │   └── util/                      # Logger (with query-param redaction), format/duplicate/ReplayGain/Vietnamese/KeyStore utils
                 ├── data/
                 │   ├── local/                     # Room DB (v6), Entities, DAOs, DataStores
                 │   ├── storage/                   # UnifiedStorageManager, CacheManager, OfflineRepo, AudioTagEditor
                 │   ├── telegram/                  # TDLib core, auth, file resolver, tg:// DataSource, chat/topic scanners
                 │   └── youtube/                   # NewPipe repo, CookieManager, DownloadManager, WorkManager worker
-                ├── integrations/                  # AiSmartMixEngine, NetworkProxyManager, PlaylistAndSmartMixManager
+                ├── integrations/                  # AiSmartMixEngine, NetworkMonitor, NetworkProxyManager, PlaylistAndSmartMixManager
                 ├── lyrics/LyricsEngine.kt         # LRC parser, local storage, LRCLIB search, romanization
                 ├── ui/
                 │   ├── components/                # MiniPlayer, TrackRows, Cast/Scan/More/Permission sheets
@@ -250,7 +252,7 @@ flowchart TB
 ### Regular YouTube Audio-Only (`data/youtube/`)
 - **Extraction (`YouTubeMusicRepository`)**: Initializes NewPipeExtractor (`NewPipe.init(...)` / `ServiceList.YouTube`) using `NetworkProxyManager.getHttpClient()` and `YouTubeSessionCookieManager`.
 - **Search, Shelves & Up Next Expansion**: Searches regular YouTube tabs (`Videos`, `Channels`, `Playlists`), extracts playlist/channel contents, filters playable streams without artificial duration caps, and builds continuous "Up Next" queues when playing any YouTube track outside an explicit playlist (combining watch-page `relatedItems`, related Mix playlists, diversified seed-rotated video queries, session deduplication, and Local Offline → Telegram fallbacks under `RepeatMode.OFF`).
-- **Audio Stream Selection**: Audio-only playback (no video streaming); strictly prioritizes highest-bitrate **Opus (`WEBMA_OPUS`)**, falling back to **`M4A`** and other audio streams.
+- **Audio Stream Selection, Caching & Recovery**: Audio-only playback (no video streaming); prioritizes highest-bitrate **Opus (`WEBMA_OPUS`)** with ordered **`M4A`** fallback candidates, parses signed `expire=` timestamps, deduplicates concurrent `Deferred` resolutions per `videoId`, maintains a bounded LRU stream cache (24 entries, 20-minute TTL with 90-second pre-expiry eviction), and classifies permanent content errors (`PermanentYouTubeTrackException`) separately from retryable network/extraction errors (`RetryableYouTubeExtractionException`).
 - **Authenticated Cookies (`YouTubeSessionCookieManager`)**: Captures Google/YouTube Music session cookies from an in-app `WebView` (`YouTubeAuthScreen`), encrypts the cookie header in `SecureCredentialStore`, and injects it on `youtube.com`, `music.youtube.com`, and `googlevideo.com` requests.
 - **Offline Downloads (`YouTubeDownloadManager`, `YouTubeDownloadWorker`)**: Enqueues unique WorkManager tasks running as foreground `dataSync` notifications with live `%` progress, cancellation support, MediaStore/SAF saving, and Room updates.
 
@@ -263,15 +265,15 @@ flowchart TB
 ## 8. Playback System
 
 - **Dual-Slot Crossfade (`DualPlayerCrossfadeController`)**:
-  - `Application`-scoped singleton hosted in `AppContainer` so `MainActivity` destruction does not stop background or Android Auto playback.
+  - `Application`-scoped singleton hosted in `AppContainer` so `MainActivity` / `MusicPlayerViewModel` destruction does not stop background playback or tear down continuous queue auto-expansion (`AppContainer.installDefaultAutoExpandHandler`).
   - Routes `tg://` to `TelegramAudioDataSource`, `http(s)://` to `OkHttpDataSource.Factory` (backed by `NetworkProxyManager.getStreamHttpClient()`, inheriting proxy settings and YouTube session cookies), and `file://` / `content://` to `DefaultDataSource`.
-  - Runs a `250ms` position ticker emitting high-frequency `PlaybackProgress` separately from `PlaybackState` to minimize Compose recompositions, saves playback checkpoints every ~2.5 seconds to `SettingsDataStore`, and initiates equal-power crossfade (`cos`/`sin` over 20 steps) when approaching track end.
-  - Includes a `7.5s` URI resolution timeout, `7.5s` buffering stall watchdog, and automatic recovery/retry handling for online/Telegram streams.
+  - Runs a `250ms`/`750ms` adaptive position ticker emitting `PlaybackProgress` separately from `PlaybackState`, saves playback checkpoints every ~2.5 seconds to `SettingsDataStore`, and executes ready-gated equal-power crossfade (`cos`/`sin` over 20 steps) that awaits standby `STATE_READY` (with M4A fallback if needed), swaps `MediaLibrarySession` via `onActivePlayerChanged` before stopping the outgoing player, and aborts cleanly back to the active track if the incoming stream fails.
+  - **Background Reliability & Self-Healing Recovery**: Configures ExoPlayer with `C.WAKE_MODE_NETWORK`, manages scoped non-reference-counted `PARTIAL_WAKE_LOCK` + `WifiLock` (`PlaybackPowerLockHelper`) released immediately on manual pause, `AUDIO_BECOMING_NOISY`, audio focus suppression, stop, or failure, defers YouTube smart stream caching until `STATE_READY` to avoid HTTP bandwidth contention, uses a fail-fast Media3 `LoadErrorHandlingPolicy` on HTTP `403`/`404`/`410`/`429`/offline/timeouts, switches OPUS→M4A fallback candidates, force-refreshes expired URLs, applies bounded exponential backoff + jitter (max 3 attempts, 3-consecutive-failure cap), waits cleanly on `AndroidNetworkMonitor` during outages/Wi-Fi→Cellular handoffs, and records redacted `PlaybackDiagnostics` events in `ActivityLogger`.
 - **DSP Pipeline (`BiquadEqAudioProcessor`)**: Dedicated `eqProcessorA` and `eqProcessorB` Media3 `AudioProcessor` instances (sharing synchronized `EqState` configuration without sharing filter delay state) supporting `ENCODING_PCM_16BIT` across 10 biquad peaking bands (`31Hz`–`16kHz`), preamp + ReplayGain/fallback loudness gain (`-4.5 dB` default fallback for YouTube Music / `-2.0 dB` for Telegram when no tag exists), and `tanh` soft-clipping protection.
 - **Media Session & Google Assistant (`MusicLibraryService`, `VoicePlaybackResolver`)**:
-  - Hosts `MediaLibrarySession` with `LyricsForwardingPlayer` (always exposing Play/Pause, Stop, Seek, SeekForward, SeekBack, Next, Previous, Shuffle, and Repeat synced bidirectionally with `DualPlayerCrossfadeController`) and `LyricsMediaNotificationProvider` (replacing notification/lock-screen subtitle with live `♪ <lyric>` when enabled).
+  - Hosts `MediaLibrarySession` with `LyricsForwardingPlayer` (always exposing Play/Pause, Stop, Seek, SeekForward, SeekBack, Next, Previous, Shuffle, and Repeat synced bidirectionally with `DualPlayerCrossfadeController`) and `LyricsMediaNotificationProvider` (replacing notification/lock-screen subtitle with live `♪ <lyric>` when enabled), preserving active or pending loading sessions across `onTaskRemoved()`.
   - Supports `NODE_PLAYLISTS`, paginated browse children, `onSearch` / `onGetSearchResult`, `onPlaybackResumption`, and `MEDIA_PLAY_FROM_SEARCH` voice queries (`MainActivity` intent + `MediaItem.RequestMetadata`) prioritizing Offline → Telegram library matches before falling back to YouTube audio search.
-  - Handles audio focus (`USAGE_MEDIA`, `AUDIO_CONTENT_TYPE_MUSIC`, `handleAudioBecomingNoisy = true`).
+  - Handles audio focus (`USAGE_MEDIA`, `AUDIO_CONTENT_TYPE_MUSIC`, `handleAudioBecomingNoisy = true`) and respects manual pauses and `AUDIO_BECOMING_NOISY` without forced auto-resume.
 - **Home Screen Widget Artwork (`WidgetStateManager`)**: Caches remote track artwork on disk under `cacheDir/widget_artwork_cache` (24-file / 12 MB / 7-day cap, 10-minute failure cooldown, `RGB_565` downsampled to max 144 px) so Glance widgets display track covers safely without OOMs.
 - **Chromecast & Audio Routing (`CastPlaybackCoordinator`)**: Wraps `MediaRouter` callbacks and reflective Media3 `CastPlayer` / `CastContext` initialization, switching active playback between local ExoPlayer and Cast devices cleanly when available.
 
@@ -397,7 +399,7 @@ Declared in `app/src/main/AndroidManifest.xml`:
 ## 14. Troubleshooting
 
 - **Telegram Login Unavailable / Native Error**: Confirm you are running on an **`arm64-v8a`** device/emulator (`app/build.gradle.kts` excludes `armeabi-v7a`, `x86`, and `x86_64`), and ensure valid `TELEGRAM_API_ID` & `TELEGRAM_API_HASH` are configured in `.env` or entered in-app in `TelegramAuthScreen`.
-- **YouTube Playback Stalls or 403 / Expired URLs**: YouTube Music stream URLs expire periodically and may fail on restricted networks; retry the track, clear temporary stream cache in Settings, or configure an HTTP/SOCKS5 proxy under `Cài đặt > Proxy mạng` (applied across both extraction and ExoPlayer `OkHttpDataSource` HTTP streaming).
+- **YouTube Playback Stalls or 403 / Expired URLs**: YouTube stream URLs expire periodically; the player automatically invalidates near-expiry/403 URLs and re-extracts fresh links, switches OPUS→M4A fallback candidates on 404/stall timeouts, and resumes on `NetworkMonitor` restoration. For persistent geo/rate-limit issues, clear temporary stream cache in Settings or configure an HTTP/SOCKS5 proxy under `Cài đặt > Proxy mạng` (applied across both extraction and ExoPlayer `OkHttpDataSource` HTTP streaming).
 - **Android 10+ Tag Editing Fails on Scoped Files**: Editing tags on `content://` MediaStore URIs owned by other apps may throw `RecoverableSecurityException` (requiring OS confirmation) or fail if the file exceeds 80 MB. Grant **All Files Access** or move files into app-owned / SAF folders if needed.
 - **Lock-Screen Controls or Background Playback Killed on Xiaomi/Redmi/POCO**: Open Settings → Permissions onboarding / App Info → enable *Autostart*, *No battery restrictions*, and MIUI *Show on Lock screen*.
 - **TDLib Flood-Wait / Slow Sync**: Rapid repeated syncs across large channels trigger `TelegramRateLimiter` cooldowns / Telegram flood waits. Use incremental sync (`Đồng bộ ngay`) instead of frequent full rescans.
@@ -417,11 +419,13 @@ Verified from source inspection and test execution:
 
 ## 16. Testing
 
-The repository includes **14 JVM / Robolectric test files** (`app/src/test/java/com/laughing/musicplayer/`, 96 tests total) and **1 instrumented test** (`app/src/androidTest/`):
+The repository includes **16 JVM / Robolectric test files** (`app/src/test/java/com/laughing/musicplayer/`, 105 tests total) and **1 instrumented test** (`app/src/androidTest/`):
 
 | Test File | Verified Coverage |
 | :--- | :--- |
 | `ExampleUnitTest.kt` | Template sanity test (`2 + 2 == 4`) |
+| `BackgroundPlaybackDiagnosticsRobolectricTest.kt` | Extraction OPUS→M4A candidate ordering, `expire=` parsing, query-param redaction, concurrent extraction deduplication, `PlaybackDiagnostics` classifier, playback + seek + queue progression, scoped `WakeLock`/`WifiLock` release on pause/stop, `AUDIO_BECOMING_NOISY` non-resumption, stalled-buffering watchdog recovery, `MusicLibraryService.onTaskRemoved()` & `ViewModelStore.clear()` survival (5 tests) |
+| `BackgroundPlaybackRecoveryAndCrossfadeRobolectricTest.kt` | HTTP 403 expiration `forceRefresh`, HTTP 404 OPUS→M4A fallback, HTTP 429 retry recovery, permanent error fast-skip & 3-consecutive-failure cap, offline suspension & mid-playback Wi-Fi→Cellular handoff without duplicate jobs, ready-gated crossfade standby abort & session-swapping completion (4 tests) |
 | `MusicPlayerEngineTests.kt` | Vietnamese text normalization, audio format & magic-byte detection, genre classification, duplicate detection, 10-band Biquad EQ PCM16 & clipping limiter, phone/error normalization, FLAC/ID3v2 ReplayGain + BPM parsing, quality badges, YouTube cookie merge, Opus-first selection |
 | `TelegramStreamingBoundsRobolectricTest.kt` | Sparse file read bounds (`computeAvailableBytesAtPosition`, `clampReadLength`), MediaItem `tg://` extras parity between search & library |
 | `YouTubeUpgradeRobolectricTest.kt` | YouTube search tabs & duration filtering, Opus-first selection, progress/completed download notifications, duplicate WorkManager guard, NowPlaying download button states |
@@ -439,9 +443,9 @@ The repository includes **14 JVM / Robolectric test files** (`app/src/test/java/
 
 Run all JVM & Robolectric tests locally (no `.env` file required):
 ```bash
-gradle :app:testDebugUnitTest
+./gradlew :app:testDebugUnitTest
 ```
-> **Verified Build & Test Status (Clean Environment Without `.env`)**: `:app:compileDebugKotlin`, `:app:compileDebugJavaWithJavac`, and `:app:assembleDebug` succeed cleanly; `:app:testDebugUnitTest` executes **96 tests across all 14 suites with 96 passing (0 failures, 0 skipped)**.
+> **Verified Build & Test Status (Clean Environment)**: `:app:compileDebugKotlin`, `:app:compileDebugJavaWithJavac`, and `:app:testDebugUnitTest` pass cleanly — **105 tests executed across all 16 suites with 105 passing (0 failures, 0 skipped)**. Note: JVM/Robolectric tests simulate playback, locks, connectivity transitions, and service lifecycles; real hardware screen-off Doze/standby, real cellular handoff, and OEM background-kill policies (e.g., MIUI/HyperOS) require verification on an Android device or emulator.
 
 ---
 

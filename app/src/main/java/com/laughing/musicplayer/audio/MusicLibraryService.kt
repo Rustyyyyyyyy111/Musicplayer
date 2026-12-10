@@ -182,6 +182,29 @@ class MusicLibraryService : MediaLibraryService() {
             val updatedForwardingPlayer = LyricsForwardingPlayer(newPlayer, controller)
             activeForwardingPlayer = updatedForwardingPlayer
             mediaLibrarySession?.player = updatedForwardingPlayer
+            triggerNotificationUpdate()
+            PlaybackDiagnostics.logPlaybackEvent(
+                logger = app.container.activityLogger,
+                category = PlaybackFailureCategory.BACKGROUND_EXECUTION,
+                level = "INFO",
+                trackId = controller.playbackState.value.currentTrack?.id,
+                source = controller.playbackState.value.currentTrack?.source,
+                format = controller.playbackState.value.currentTrack?.format,
+                detail = "MediaLibrarySession switched active player cleanly on crossfade handoff"
+            )
+        }
+
+        PlaybackDiagnostics.logPlaybackEvent(
+            logger = app.container.activityLogger,
+            category = PlaybackFailureCategory.BACKGROUND_EXECUTION,
+            level = "INFO",
+            trackId = controller.playbackState.value.currentTrack?.id,
+            source = controller.playbackState.value.currentTrack?.source,
+            format = controller.playbackState.value.currentTrack?.format,
+            detail = "MusicLibraryService created (hasActiveOrPending=${controller.hasActiveOrPendingPlayback()})"
+        )
+        if (controller.hasActiveOrPendingPlayback()) {
+            triggerNotificationUpdate()
         }
 
         observeLockScreenLyricPreferences(app)
@@ -275,15 +298,49 @@ class MusicLibraryService : MediaLibraryService() {
     override fun onTaskRemoved(rootIntent: Intent?) {
         val player = mediaLibrarySession?.player
         val app = application as? MusicPlayerApplication
-        if (player == null || !player.playWhenReady || player.mediaItemCount == 0) {
-            app?.container?.playerController?.stopPlayback()
+        val controller = app?.container?.playerController
+        val hasPendingOrActive = controller?.hasActiveOrPendingPlayback() == true ||
+            (player != null && player.playWhenReady && player.mediaItemCount > 0)
+        if (!hasPendingOrActive) {
+            app?.container?.activityLogger?.let { logger ->
+                PlaybackDiagnostics.logPlaybackEvent(
+                    logger = logger,
+                    category = PlaybackFailureCategory.BACKGROUND_EXECUTION,
+                    level = "INFO",
+                    trackId = controller?.playbackState?.value?.currentTrack?.id,
+                    source = controller?.playbackState?.value?.currentTrack?.source,
+                    format = controller?.playbackState?.value?.currentTrack?.format,
+                    detail = "onTaskRemoved stopping idle MusicLibraryService"
+                )
+            }
+            controller?.stopPlayback()
             stopSelf()
+        } else if (app != null && controller != null) {
+            PlaybackDiagnostics.logPlaybackEvent(
+                logger = app.container.activityLogger,
+                category = PlaybackFailureCategory.BACKGROUND_EXECUTION,
+                level = "INFO",
+                trackId = controller.playbackState.value.currentTrack?.id,
+                source = controller.playbackState.value.currentTrack?.source,
+                format = controller.playbackState.value.currentTrack?.format,
+                detail = "onTaskRemoved preserving active/pending background playback service"
+            )
+            triggerNotificationUpdate()
         }
     }
 
     override fun onDestroy() {
         val app = application as? MusicPlayerApplication
         app?.container?.playerController?.let { controller ->
+            PlaybackDiagnostics.logPlaybackEvent(
+                logger = app.container.activityLogger,
+                category = PlaybackFailureCategory.BACKGROUND_EXECUTION,
+                level = "INFO",
+                trackId = controller.playbackState.value.currentTrack?.id,
+                source = controller.playbackState.value.currentTrack?.source,
+                format = controller.playbackState.value.currentTrack?.format,
+                detail = "MusicLibraryService destroyed"
+            )
             controller.onActivePlayerChanged = null
             controller.clearStandbyIfIdle()
         }

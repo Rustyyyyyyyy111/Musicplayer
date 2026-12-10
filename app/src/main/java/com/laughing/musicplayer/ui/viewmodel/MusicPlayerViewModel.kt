@@ -2039,6 +2039,8 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
 
     override fun onCleared() {
         // playerController is owned by Application (AppContainer) and shared with MusicLibraryService & widgets.
+        // Restore process-level fallback auto-expand so background playback keeps advancing queues cleanly.
+        container.installDefaultAutoExpandHandler(preserveRadioFlag = youtubeRadioActive)
         super.onCleared()
     }
 }

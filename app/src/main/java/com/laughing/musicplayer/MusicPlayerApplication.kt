@@ -3,6 +3,7 @@ package com.laughing.musicplayer
 import android.app.Application
 import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
 import android.os.Build
 import androidx.core.content.ContextCompat
 import androidx.media3.common.util.UnstableApi
@@ -11,6 +12,10 @@ import androidx.media3.session.SessionToken
 import com.laughing.musicplayer.audio.CastPlaybackCoordinator
 import com.laughing.musicplayer.audio.DualPlayerCrossfadeController
 import com.laughing.musicplayer.audio.MusicLibraryService
+import com.laughing.musicplayer.audio.PlaybackDiagnostics
+import com.laughing.musicplayer.audio.PlaybackFailureCategory
+import com.laughing.musicplayer.core.model.MusicSource
+import com.laughing.musicplayer.core.model.Track
 import com.laughing.musicplayer.core.util.ActivityLogger
 import com.laughing.musicplayer.core.util.SecureCredentialStore
 import com.laughing.musicplayer.data.local.ListeningBehaviorStore
@@ -32,6 +37,7 @@ import com.laughing.musicplayer.data.youtube.YouTubeDownloadManager
 import com.laughing.musicplayer.data.youtube.YouTubeMusicRepository
 import com.laughing.musicplayer.data.youtube.YouTubeSessionCookieManager
 import com.laughing.musicplayer.integrations.AiSmartMixEngine
+import com.laughing.musicplayer.integrations.AndroidNetworkMonitor
 import com.laughing.musicplayer.integrations.NetworkProxyManager
 import com.laughing.musicplayer.integrations.PlaylistAndSmartMixManager
 import com.laughing.musicplayer.lyrics.LyricsEngine
@@ -45,6 +51,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.drinkless.tdlib.TdApi
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -150,6 +157,7 @@ class AppContainer(context: Context) {
 
     val listeningBehaviorStore = ListeningBehaviorStore(appContext)
     val aiSmartMixEngine = AiSmartMixEngine(youTubeMusicRepository, activityLogger)
+    val networkMonitor = AndroidNetworkMonitor(appContext, activityLogger)
 
     val lyricsEngine = LyricsEngine(
         storageManager,
@@ -169,7 +177,8 @@ class AppContainer(context: Context) {
         networkProxyManager,
         activityLogger,
         ioScope = appScope,
-        behaviorStore = listeningBehaviorStore
+        behaviorStore = listeningBehaviorStore,
+        networkMonitor = networkMonitor
     )
 
     val audioTagEditor = AudioTagEditor(
@@ -191,6 +200,7 @@ class AppContainer(context: Context) {
 
     init {
         playerController.onEnsureMediaSessionConnected = { connectMediaSessionService() }
+        installDefaultAutoExpandHandler(preserveRadioFlag = false)
         appScope.launch {
             playerController.playbackState
                 .map { state ->
@@ -265,6 +275,40 @@ class AppContainer(context: Context) {
             Build.HARDWARE.equals("robolectric", ignoreCase = true)
     }
 
+    fun installDefaultAutoExpandHandler(preserveRadioFlag: Boolean = false) {
+        playerController.isContinuousRadioActive = { preserveRadioFlag }
+        playerController.onAutoExpandQueue = { currentTrack: Track, excludeIds: Set<String> ->
+            withContext(Dispatchers.IO) {
+                val related = if (currentTrack.source == MusicSource.YOUTUBE_MUSIC) {
+                    youTubeMusicRepository.fetchRelatedTracks(
+                        seedTrack = currentTrack,
+                        excludeIds = excludeIds,
+                        limit = 15
+                    ).getOrDefault(emptyList())
+                } else {
+                    emptyList()
+                }
+                if (related.isNotEmpty()) {
+                    related
+                } else {
+                    val (fallback, source) = playlistAndSmartMixManager.suggestLocalThenTelegramFallback(
+                        currentTrack = currentTrack,
+                        alreadyQueuedIds = excludeIds,
+                        limit = 10
+                    )
+                    if (fallback.isNotEmpty()) {
+                        activityLogger.log(
+                            "UP_NEXT_FALLBACK",
+                            "INFO",
+                            "Hết hàng đợi (nền) — phát tiếp từ thư viện ${source?.labelVi ?: "nội bộ"} (${fallback.size} bài)"
+                        )
+                    }
+                    fallback
+                }
+            }
+        }
+    }
+
     @Synchronized
     fun connectMediaSessionService() {
         if (isRobolectricEnvironment()) {
@@ -276,6 +320,24 @@ class AppContainer(context: Context) {
             val stillConnected = runCatching { existing.get().isConnected }.getOrDefault(false)
             if (stillConnected) return
             mediaControllerFuture = null
+        }
+        if (playerController.hasActiveOrPendingPlayback()) {
+            runCatching {
+                ContextCompat.startForegroundService(
+                    appContext,
+                    Intent(appContext, MusicLibraryService::class.java)
+                )
+            }.onFailure { err ->
+                PlaybackDiagnostics.logPlaybackEvent(
+                    logger = activityLogger,
+                    category = PlaybackFailureCategory.BACKGROUND_EXECUTION,
+                    level = "WARN",
+                    trackId = playerController.playbackState.value.currentTrack?.id,
+                    source = playerController.playbackState.value.currentTrack?.source,
+                    format = playerController.playbackState.value.currentTrack?.format,
+                    detail = "startForegroundService deferred to MediaController binding: ${err.message}"
+                )
+            }
         }
         runCatching {
             val sessionToken = SessionToken(
@@ -295,12 +357,21 @@ class AppContainer(context: Context) {
             )
         }.onFailure { err ->
             mediaControllerFuture = null
-            activityLogger.log("MEDIA_SESSION", "WARN", "Không thể kết nối MediaLibraryService: ${err.message}")
+            PlaybackDiagnostics.logPlaybackEvent(
+                logger = activityLogger,
+                category = PlaybackFailureCategory.BACKGROUND_EXECUTION,
+                level = "WARN",
+                trackId = playerController.playbackState.value.currentTrack?.id,
+                source = playerController.playbackState.value.currentTrack?.source,
+                format = playerController.playbackState.value.currentTrack?.format,
+                detail = "Failed to bind MediaLibraryService: ${err.message}"
+            )
         }
     }
 
     internal fun releaseForProcessExit() {
         appScope.cancel()
+        networkMonitor.release()
         listeningBehaviorStore.close()
         runCatching { playerController.release() }
     }

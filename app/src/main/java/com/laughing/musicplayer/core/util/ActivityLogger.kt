@@ -27,6 +27,7 @@ class ActivityLogger(private val dao: ActivityLogDao) {
 
     private val sensitivePatterns = listOf(
         Regex("(?i)(api_hash|password|otp|code|token|secret|session|cookie|set-cookie|authorization|proxy_pass)\\s*[:=]\\s*\\S+"),
+        Regex("(?i)([?&](?:sig|s|lsig|token|key|sparams|mime)=)[^&\\s]+"),
         Regex("(?i)Bearer\\s+\\S+"),
         Regex("\\+?\\d{9,15}")
     )

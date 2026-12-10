@@ -36,6 +36,9 @@ class NetworkProxyManager(
     @Volatile
     private var currentSocksAuthenticator: java.net.Authenticator? = null
 
+    @Volatile
+    internal var streamHttpClientForTesting: OkHttpClient? = null
+
     fun getHttpClient(): OkHttpClient = cachedClient ?: synchronized(clientLock) {
         cachedClient ?: run {
             applySocksAuthenticator(cachedConfig)
@@ -43,12 +46,13 @@ class NetworkProxyManager(
         }
     }
 
-    fun getStreamHttpClient(): OkHttpClient = cachedStreamClient ?: synchronized(clientLock) {
-        cachedStreamClient ?: run {
-            applySocksAuthenticator(cachedConfig)
-            buildStreamClient(cachedConfig).also { cachedStreamClient = it }
+    fun getStreamHttpClient(): OkHttpClient =
+        streamHttpClientForTesting ?: cachedStreamClient ?: synchronized(clientLock) {
+            streamHttpClientForTesting ?: cachedStreamClient ?: run {
+                applySocksAuthenticator(cachedConfig)
+                buildStreamClient(cachedConfig).also { cachedStreamClient = it }
+            }
         }
-    }
 
     suspend fun warmUp() = withContext(Dispatchers.IO) {
         refreshHttpClient()
