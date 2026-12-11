@@ -16,17 +16,23 @@ import com.laughing.musicplayer.data.local.TrackDao
 import com.laughing.musicplayer.data.local.toEntity
 import com.laughing.musicplayer.integrations.NetworkProxyManager
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import java.util.concurrent.atomic.AtomicInteger
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
@@ -138,8 +144,14 @@ class YouTubeMusicRepository(
             return size > MAX_STREAM_CACHE_ENTRIES
         }
     }
+    private data class InFlightStreamRequest(
+        val deferred: Deferred<Result<ResolvedYouTubeStream>>,
+        val waiters: AtomicInteger = AtomicInteger(0)
+    )
+
+    private val inFlightScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val inFlightStreamMutex = Mutex()
-    private val inFlightStreams = HashMap<String, Deferred<Result<ResolvedYouTubeStream>>>()
+    private val inFlightStreams = HashMap<String, InFlightStreamRequest>()
     private val relatedFetchMutex = Mutex()
     @Volatile
     private var lastDiscoveryRequestAtMs = 0L
@@ -600,30 +612,33 @@ class YouTubeMusicRepository(
             }
         }
 
-        val deferred = inFlightStreamMutex.withLock {
+        val entry = inFlightStreamMutex.withLock {
             if (!forceRefresh) {
                 getValidCachedStream(videoId)?.let { cached ->
                     return@withContext Result.success(cached.copy(fromStreamCache = true))
                 }
             }
             val existing = inFlightStreams[videoId]
-            if (existing != null && existing.isActive && !forceRefresh) {
+            val selected = if (existing != null && existing.deferred.isActive && !forceRefresh) {
                 existing
             } else {
-                val created = async {
+                val created = inFlightScope.async {
                     resolveAudioStreamInternal(
                         videoId = videoId,
                         fullUrl = fullUrl,
                         allowRetry = allowRetry
                     )
                 }
-                inFlightStreams[videoId] = created
-                created
+                val newEntry = InFlightStreamRequest(created)
+                inFlightStreams[videoId] = newEntry
+                newEntry
             }
+            selected.waiters.incrementAndGet()
+            selected
         }
 
         try {
-            val result = deferred.await()
+            val result = entry.deferred.await()
             result.onSuccess { resolved ->
                 if (resolved.streamUrl.isNotBlank() &&
                     !PlaybackDiagnostics.isStreamUrlExpiredOrNearExpiry(
@@ -637,9 +652,16 @@ class YouTubeMusicRepository(
             }
             result
         } finally {
-            inFlightStreamMutex.withLock {
-                if (inFlightStreams[videoId] === deferred) {
-                    inFlightStreams.remove(videoId)
+            withContext(NonCancellable) {
+                inFlightStreamMutex.withLock {
+                    if (entry.waiters.decrementAndGet() <= 0) {
+                        if (inFlightStreams[videoId] === entry) {
+                            inFlightStreams.remove(videoId)
+                        }
+                        if (entry.deferred.isActive) {
+                            entry.deferred.cancel()
+                        }
+                    }
                 }
             }
         }
@@ -746,9 +768,8 @@ class YouTubeMusicRepository(
                     )
                 )
             }
-        } catch (cancel: CancellationException) {
-            throw cancel
         } catch (timeout: TimeoutCancellationException) {
+            currentCoroutineContext().ensureActive()
             PlaybackDiagnostics.logPlaybackEvent(
                 logger = logger,
                 category = PlaybackFailureCategory.NEWPIPE_EXTRACTOR,
@@ -765,6 +786,8 @@ class YouTubeMusicRepository(
                     cause = timeout
                 )
             )
+        } catch (cancel: CancellationException) {
+            throw cancel
         } catch (socketTimeout: SocketTimeoutException) {
             PlaybackDiagnostics.logPlaybackEvent(
                 logger = logger,

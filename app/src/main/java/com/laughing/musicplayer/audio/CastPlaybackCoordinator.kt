@@ -370,8 +370,8 @@ class CastPlaybackCoordinator(
                         .build()
                 )
                 .build()
-            if (playerController.activePlayer.isPlaying) {
-                playerController.activePlayer.pause()
+            if (playerController.hasActiveOrPendingPlayback()) {
+                playerController.pausePlayback()
             }
             remote.setMediaItem(item, state.positionMs.coerceAtLeast(0L))
             remote.prepare()

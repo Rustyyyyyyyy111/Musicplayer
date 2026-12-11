@@ -41,6 +41,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
@@ -58,7 +59,9 @@ class MusicLibraryService : MediaLibraryService() {
     @Volatile
     private var showLyricsOnLockScreen: Boolean = true
 
+    @Volatile
     private var cachedLyricsTrackId: String? = null
+    @Volatile
     private var cachedLyricsLines: List<LyricLine> = emptyList()
     private var lyricsLoadJob: Job? = null
 
@@ -249,6 +252,10 @@ class MusicLibraryService : MediaLibraryService() {
             ) { track, progress -> track to progress.positionMs }
                 .collect { (track, positionMs) ->
                     if (track == null) {
+                        lyricsLoadJob?.cancel()
+                        lyricsLoadJob = null
+                        cachedLyricsTrackId = null
+                        cachedLyricsLines = emptyList()
                         if (currentLyricLine != null) {
                             currentLyricLine = null
                             triggerNotificationUpdate()
@@ -257,7 +264,8 @@ class MusicLibraryService : MediaLibraryService() {
                     }
 
                     if (cachedLyricsTrackId != track.id) {
-                        cachedLyricsTrackId = track.id
+                        val requestedTrackId = track.id
+                        cachedLyricsTrackId = requestedTrackId
                         cachedLyricsLines = emptyList()
                         if (currentLyricLine != null) {
                             currentLyricLine = null
@@ -266,7 +274,25 @@ class MusicLibraryService : MediaLibraryService() {
                         lyricsLoadJob?.cancel()
                         lyricsLoadJob = launch(Dispatchers.IO) {
                             val res = app.container.lyricsEngine.loadLyricsForTrack(track)
-                            cachedLyricsLines = res?.lines.orEmpty()
+                            val loadedLines = res?.lines.orEmpty()
+                            withContext(Dispatchers.Main.immediate) {
+                                if (cachedLyricsTrackId == requestedTrackId) {
+                                    cachedLyricsLines = loadedLines
+                                    val pos = controller.playbackProgress.value.positionMs
+                                    val activeText = if (showLyricsOnLockScreen && loadedLines.isNotEmpty()) {
+                                        loadedLines
+                                            .lastOrNull { it.timestampMs <= pos }
+                                            ?.text
+                                            ?.takeIf { it.isNotBlank() }
+                                    } else {
+                                        null
+                                    }
+                                    if (activeText != currentLyricLine) {
+                                        currentLyricLine = activeText
+                                        triggerNotificationUpdate()
+                                    }
+                                }
+                            }
                         }
                     }
 

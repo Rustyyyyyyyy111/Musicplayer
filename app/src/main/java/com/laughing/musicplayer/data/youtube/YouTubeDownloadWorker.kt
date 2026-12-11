@@ -16,10 +16,12 @@ import androidx.work.Data
 import androidx.work.ForegroundInfo
 import androidx.work.WorkerParameters
 import com.laughing.musicplayer.MusicPlayerApplication
+import com.laughing.musicplayer.audio.PlaybackDiagnostics
 import com.laughing.musicplayer.core.model.DownloadStatus
 import com.laughing.musicplayer.core.model.MusicSource
 import com.laughing.musicplayer.core.util.AudioFormatDetector
 import com.laughing.musicplayer.data.local.DownloadTaskEntity
+import com.laughing.musicplayer.core.util.ActivityLogger
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -166,7 +168,7 @@ class YouTubeDownloadWorker(
             )
             trackDao.updateDownloadState(trackId, DownloadStatus.DOWNLOADING.name, 0f, null)
 
-            val resolved = youTubeRepository.resolveAudioStreamUrl(
+            val initialResolved = youTubeRepository.resolveAudioStreamUrl(
                 videoUrlOrId = videoUrlOrId,
                 allowRetry = true
             ).getOrElse { err ->
@@ -174,9 +176,7 @@ class YouTubeDownloadWorker(
                 return@withContext Result.failure()
             }
 
-            val ext = resolved.format.extension
-            val targetName = storageManager.sanitizeFileName("$artist - $title.$ext")
-            val scratch = File.createTempFile("yt_dl_", ".$ext", applicationContext.cacheDir)
+            val scratch = File.createTempFile("yt_dl_", ".part", applicationContext.cacheDir)
             tempFile = scratch
 
             val streamResult = runDownloadWithSingleRetry(
@@ -184,14 +184,14 @@ class YouTubeDownloadWorker(
                 trackId = trackId,
                 title = title,
                 artist = artist,
-                streamUrl = resolved.streamUrl,
-                targetName = targetName,
+                videoUrlOrId = videoUrlOrId,
+                initialResolved = initialResolved,
                 tempFile = scratch,
                 notificationId = notificationId,
                 container = container
             )
 
-            val downloadedBytes = streamResult.getOrElse { err ->
+            val (downloadedBytes, resolved) = streamResult.getOrElse { err ->
                 if (err is CancellationException || isStopped) throw CancellationException()
                 markFailed(taskId, trackId, title, artist, err.message ?: "Lỗi tải về", container)
                 return@withContext Result.failure()
@@ -201,6 +201,8 @@ class YouTubeDownloadWorker(
                 throw CancellationException()
             }
 
+            val ext = resolved.format.extension
+            val targetName = storageManager.sanitizeFileName("$artist - $title.$ext")
             val probed = AudioFormatDetector.probeAudioSpecs(scratch, resolved.format)
             val finalDurationMs = probed.durationMs.takeIf { it > 0L }
                 ?: resolved.durationMs.takeIf { it > 0L }
@@ -283,38 +285,36 @@ class YouTubeDownloadWorker(
         trackId: String,
         title: String,
         artist: String,
-        streamUrl: String,
-        targetName: String,
+        videoUrlOrId: String,
+        initialResolved: ResolvedYouTubeStream,
         tempFile: File,
         notificationId: Int,
         container: com.laughing.musicplayer.AppContainer
-    ): kotlin.Result<Long> {
-        val first = executeStreamDownload(
-            taskId = taskId,
-            trackId = trackId,
+    ): kotlin.Result<Pair<Long, ResolvedYouTubeStream>> {
+        val resolver = container.youTubeMusicRepository
+        val storageManager = container.storageManager
+        val logger = container.activityLogger
+        return executeDownloadWithRecoveryRetry(
             title = title,
-            artist = artist,
-            streamUrl = streamUrl,
-            targetName = targetName,
-            tempFile = tempFile,
-            notificationId = notificationId,
-            container = container
-        )
-        val firstErr = first.exceptionOrNull() ?: return first
-        if (firstErr is CancellationException || isStopped) return first
-        container.activityLogger.log("YT_DL", "WARN", "Luồng tải '$title' bị gián đoạn, đang thử lại 1 lần...")
-        delay(250L)
-        return executeStreamDownload(
-            taskId = taskId,
-            trackId = trackId,
-            title = title,
-            artist = artist,
-            streamUrl = streamUrl,
-            targetName = targetName,
-            tempFile = tempFile,
-            notificationId = notificationId,
-            container = container
-        )
+            initialResolved = initialResolved,
+            resolver = resolver,
+            videoUrlOrId = videoUrlOrId,
+            logger = logger,
+            isCancelled = { isStopped }
+        ) { currentResolved ->
+            val targetName = storageManager.sanitizeFileName("$artist - $title.${currentResolved.format.extension}")
+            executeStreamDownload(
+                taskId = taskId,
+                trackId = trackId,
+                title = title,
+                artist = artist,
+                streamUrl = currentResolved.streamUrl,
+                targetName = targetName,
+                tempFile = tempFile,
+                notificationId = notificationId,
+                container = container
+            )
+        }
     }
 
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
@@ -338,7 +338,7 @@ class YouTubeDownloadWorker(
         val registration = job?.invokeOnCompletion { call.cancel() }
         try {
             call.execute().use { resp ->
-                if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code}")
+                if (!resp.isSuccessful) throw HttpDownloadStatusException(resp.code)
                 val body = resp.body ?: throw IllegalStateException("Empty body")
                 val total = body.contentLength().takeIf { it > 0L } ?: 1L
                 var downloaded = 0L
@@ -445,6 +445,9 @@ class YouTubeDownloadWorker(
         container.activityLogger.log("YT_DL", "ERROR", "Tải YouTube thất bại '$title': $message")
     }
 
+    internal class HttpDownloadStatusException(val statusCode: Int) :
+        IllegalStateException("HTTP $statusCode")
+
     companion object {
         const val KEY_TRACK_ID = "track_id"
         const val KEY_TITLE = "title"
@@ -471,6 +474,77 @@ class YouTubeDownloadWorker(
                 .putString(KEY_VIDEO_URL_OR_ID, videoUrlOrId)
                 .putLong(KEY_DURATION_MS, durationMs)
                 .build()
+        }
+
+        @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+        internal suspend fun executeDownloadWithRecoveryRetry(
+            title: String,
+            initialResolved: ResolvedYouTubeStream,
+            resolver: YouTubeAudioStreamResolver,
+            videoUrlOrId: String,
+            logger: ActivityLogger,
+            retryDelayMs: Long = 250L,
+            isCancelled: () -> Boolean = { false },
+            attemptDownload: suspend (ResolvedYouTubeStream) -> kotlin.Result<Long>
+        ): kotlin.Result<Pair<Long, ResolvedYouTubeStream>> {
+            val first = attemptDownload(initialResolved)
+            val firstErr = first.exceptionOrNull()
+            if (firstErr == null) {
+                return kotlin.Result.success(first.getOrThrow() to initialResolved)
+            }
+            if (firstErr is CancellationException || isCancelled()) {
+                return kotlin.Result.failure(firstErr)
+            }
+
+            val statusCode = (firstErr as? HttpDownloadStatusException)?.statusCode
+            val nearExpiry = PlaybackDiagnostics.isStreamUrlExpiredOrNearExpiry(initialResolved.expiresAtEpochMs)
+            val needsRefresh = statusCode == 403 || statusCode == 410 || nearExpiry
+            val needsFallback = statusCode == 404 || statusCode == 415
+
+            val retryResolved = when {
+                needsFallback && initialResolved.fallbackCandidates.isNotEmpty() -> {
+                    val candidate = initialResolved.fallbackCandidates.firstOrNull {
+                        !PlaybackDiagnostics.isStreamUrlExpiredOrNearExpiry(it.expiresAtEpochMs)
+                    }
+                    if (candidate != null) {
+                        initialResolved.copy(
+                            streamUrl = candidate.streamUrl,
+                            format = candidate.format,
+                            bitrateKbps = candidate.bitrateKbps,
+                            sampleRateHz = candidate.sampleRateHz,
+                            mimeType = candidate.mimeType,
+                            expiresAtEpochMs = candidate.expiresAtEpochMs,
+                            fallbackCandidates = initialResolved.fallbackCandidates.filterNot {
+                                it.streamUrl == candidate.streamUrl
+                            },
+                            fromStreamCache = false
+                        )
+                    } else {
+                        resolver.resolveAudioStream(
+                            videoUrlOrId = videoUrlOrId,
+                            allowRetry = true,
+                            forceRefresh = true
+                        ).getOrElse { initialResolved }
+                    }
+                }
+                needsRefresh || needsFallback -> {
+                    resolver.resolveAudioStream(
+                        videoUrlOrId = videoUrlOrId,
+                        allowRetry = true,
+                        forceRefresh = true
+                    ).getOrElse { initialResolved }
+                }
+                else -> initialResolved
+            }
+
+            logger.log(
+                "YT_DL",
+                "WARN",
+                "Luồng tải '$title' bị gián đoạn (${firstErr.message}), đang thử lại (${retryResolved.format.extension})..."
+            )
+            if (retryDelayMs > 0L) delay(retryDelayMs)
+            val second = attemptDownload(retryResolved)
+            return second.map { bytes -> bytes to retryResolved }
         }
     }
 }

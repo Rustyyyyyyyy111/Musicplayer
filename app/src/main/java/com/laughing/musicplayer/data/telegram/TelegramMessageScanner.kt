@@ -184,7 +184,7 @@ class TelegramMessageScanner(
                     chatId = chat.id,
                     oldestMessageId = latestCheckpoint?.oldestMessageId ?: 0L,
                     newestMessageId = maxOf(newestSeenId, latestCheckpoint?.newestMessageId ?: 0L),
-                    completedInitialScan = latestCheckpoint?.completedInitialScan ?: true,
+                    completedInitialScan = latestCheckpoint?.completedInitialScan ?: false,
                     updatedAtEpochMs = System.currentTimeMillis()
                 )
             )
@@ -247,26 +247,34 @@ class TelegramMessageScanner(
         topicNameMap: Map<Long, String>,
         excludedMessageKeys: MutableSet<String> = HashSet()
     ): Int {
+        val wasInitiallyCompleted = checkpoint?.completedInitialScan == true
         var fromMessageId = if (checkpoint != null && !checkpoint.completedInitialScan) {
             checkpoint.oldestMessageId
         } else {
             0L
         }
-        val stopAtNewestId = if (checkpoint?.completedInitialScan == true) checkpoint.newestMessageId else 0L
+        val stopAtNewestId = if (wasInitiallyCompleted) checkpoint!!.newestMessageId else 0L
         var newestSeenId = checkpoint?.newestMessageId ?: 0L
-        var oldestSeenId = checkpoint?.oldestMessageId ?: Long.MAX_VALUE
+        var oldestSeenId = checkpoint?.oldestMessageId?.takeIf { it > 0L } ?: Long.MAX_VALUE
         val collected = mutableListOf<ExtractedMessageResult>()
         var totalAdded = 0
         var page = 0
+        var reachedEndOfHistory = wasInitiallyCompleted
+        var reachedAlreadySyncedOnDelta = false
+        var abortedOnErrorOrCap = false
 
         while (page < 60) {
-            if (rateLimiter?.isCircuitBreakerOpen() == true) break
+            if (rateLimiter?.isCircuitBreakerOpen() == true) {
+                abortedOnErrorOrCap = true
+                break
+            }
             val result = throttled {
                 core.sendQuery(
                     TdApi.GetChatHistory(chat.id, fromMessageId, 0, 50, false)
                 )
             }
             if (result.isFailure) {
+                abortedOnErrorOrCap = true
                 val err = result.exceptionOrNull()
                 if (err is TelegramCore.TdLibException) {
                     val trippedSec = rateLimiter?.reportTdErrorIfRateLimited(err.code, err.message)
@@ -282,10 +290,16 @@ class TelegramMessageScanner(
                 logger.log("TG_SYNC", "ERROR", "Lỗi đồng bộ ${chat.title}: ${err?.message}")
                 break
             }
-            val response = result.getOrNull() ?: break
+            val response = result.getOrNull() ?: run {
+                abortedOnErrorOrCap = true
+                break
+            }
 
             val messages = response.messages
-            if (messages.isEmpty()) break
+            if (messages.isEmpty()) {
+                reachedEndOfHistory = true
+                break
+            }
 
             var reachedAlreadySynced = false
             for (msg in messages) {
@@ -316,33 +330,62 @@ class TelegramMessageScanner(
                 collected.clear()
             }
 
+            if (reachedAlreadySynced) {
+                reachedAlreadySyncedOnDelta = true
+                reachedEndOfHistory = true
+            }
+
             telegramDao.upsertCheckpoint(
                 SyncCheckpointEntity(
                     chatId = chat.id,
                     oldestMessageId = if (oldestSeenId == Long.MAX_VALUE) 0L else oldestSeenId,
-                    newestMessageId = newestSeenId,
-                    completedInitialScan = reachedAlreadySynced,
+                    newestMessageId = if (wasInitiallyCompleted && !reachedAlreadySyncedOnDelta) {
+                        stopAtNewestId
+                    } else {
+                        newestSeenId
+                    },
+                    completedInitialScan = wasInitiallyCompleted || reachedAlreadySynced,
                     updatedAtEpochMs = System.currentTimeMillis()
                 )
             )
 
             if (reachedAlreadySynced) break
-            val nextFromId = messages.minOfOrNull { it.id } ?: break
-            if (nextFromId == fromMessageId) break
+            val nextFromId = messages.minOfOrNull { it.id } ?: run {
+                reachedEndOfHistory = true
+                break
+            }
+            if (nextFromId == fromMessageId) {
+                reachedEndOfHistory = true
+                break
+            }
             fromMessageId = nextFromId
             page++
             delay(100L)
         }
 
+        if (page >= 60 && !reachedEndOfHistory) {
+            abortedOnErrorOrCap = true
+        }
+
         if (collected.isNotEmpty()) {
             persistMergedTracks(collected)
+        }
+        val persistedCompletedInitialScan = if (wasInitiallyCompleted) {
+            true
+        } else {
+            reachedEndOfHistory && !abortedOnErrorOrCap
+        }
+        val persistedNewestId = if (wasInitiallyCompleted && abortedOnErrorOrCap && !reachedAlreadySyncedOnDelta) {
+            stopAtNewestId
+        } else {
+            newestSeenId
         }
         telegramDao.upsertCheckpoint(
             SyncCheckpointEntity(
                 chatId = chat.id,
                 oldestMessageId = if (oldestSeenId == Long.MAX_VALUE) 0L else oldestSeenId,
-                newestMessageId = newestSeenId,
-                completedInitialScan = true,
+                newestMessageId = persistedNewestId,
+                completedInitialScan = persistedCompletedInitialScan,
                 updatedAtEpochMs = System.currentTimeMillis()
             )
         )

@@ -304,10 +304,16 @@ class TelegramCore(
         }.getOrDefault(TdApi.NetworkTypeOther())
     }
 
+    internal var queryHandlerForTesting: (suspend (TdApi.Function<*>) -> Result<TdApi.Object>)? = null
+
     suspend fun <T : TdApi.Object> sendQuery(
         function: TdApi.Function<T>,
         timeoutMs: Long = 7_500L
     ): Result<T> {
+        queryHandlerForTesting?.let { handler ->
+            @Suppress("UNCHECKED_CAST")
+            return handler(function) as Result<T>
+        }
         val activeClient = client ?: return Result.failure(
             IllegalStateException(_nativeError.value ?: "TDLib chưa sẵn sàng")
         )

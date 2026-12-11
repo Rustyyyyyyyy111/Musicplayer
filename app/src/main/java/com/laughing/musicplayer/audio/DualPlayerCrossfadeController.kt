@@ -702,6 +702,33 @@ class DualPlayerCrossfadeController(
         syncPowerLocks("user_resume")
     }
 
+    /**
+     * Cleanly pauses any active, buffering, resolving, or crossfading local playback while
+     * preserving the current track, queue, and playback position (e.g. Cast handoff).
+     */
+    fun pausePlayback() {
+        userPaused = true
+        activePlaybackRequestId = playbackRequestCounter.incrementAndGet()
+        activePlayJob?.cancel()
+        activePlayJob = null
+        bufferingWatchdogJob?.cancel()
+        bufferingWatchdogJob = null
+        networkRecoveryJob?.cancel()
+        networkRecoveryJob = null
+        if (isCrossfading) {
+            crossfadeJob?.cancel()
+            crossfadeJob = null
+            abortCrossfadeCleanly(activePlayer, standbyIfAllocated(), "external_pause")
+        }
+        activePlayer.pause()
+        _playbackState.value = _playbackState.value.copy(
+            isPlaying = false,
+            isBuffering = false,
+            crossfadeActive = false
+        )
+        syncPowerLocks("external_pause")
+    }
+
     fun seekTo(positionMs: Long) {
         val clamped = positionMs.coerceAtLeast(0L)
         activePlayer.seekTo(clamped)
@@ -1382,7 +1409,7 @@ class DualPlayerCrossfadeController(
             retryCount = consecutiveTrackFailures,
             detail = "Track unrecoverable (consecutiveFailures=$consecutiveTrackFailures/$MAX_CONSECUTIVE_TRACK_FAILURES, canAutoSkip=$canAutoSkip): $reasonMessage"
         )
-        if (canAutoSkip && nextIdx != null) {
+        if (consecutiveTrackFailures < MAX_CONSECUTIVE_TRACK_FAILURES && nextIdx != null) {
             _playbackState.value = state.copy(
                 currentIndex = nextIdx,
                 errorMessage = displayMsg
