@@ -1,6 +1,10 @@
 package com.laughing.musicplayer
 
 import android.content.Context
+import android.content.Intent
+import android.media.AudioAttributes as AndroidAudioAttributes
+import android.media.AudioManager
+import androidx.media3.common.C
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.room.Room
@@ -601,6 +605,297 @@ class BackgroundPlaybackRecoveryAndCrossfadeRobolectricTest {
             advanceLooperMs(350L)
             assertFalse("Mid-crossfade pause must never auto-resume", controller.playbackState.value.isPlaying)
             assertSame(slotBefore, controller.activePlayer)
+            controller.stopPlayback()
+        } finally {
+            controller.release()
+        }
+    }
+
+    @Test
+    fun audioFocusAfterCrossfadeHandlesTransientLossDuckingNoisyBackToBackAndManualControls() = runBlocking {
+        // NOTE: Uses Robolectric ShadowAudioManager + simulated OnAudioFocusChangeListener callbacks
+        // and simulated ACTION_AUDIO_BECOMING_NOISY broadcast on JVM (NOT physical Android AudioManager hardware/IPC).
+        settingsDataStore.setCrossfade(CrossfadeOption.TWO_SECONDS)
+        val wavLongBytes = createTestWavBytes(durationMs = 4800)
+        val wavNextBytes = createTestWavBytes(durationMs = 4800)
+        val wavThirdBytes = createTestWavBytes(durationMs = 4000)
+
+        proxyManager.streamHttpClientForTesting = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val url = chain.request().url.toString()
+                val bytes = when {
+                    url.contains("track_3") -> wavThirdBytes
+                    url.contains("track_2") -> wavNextBytes
+                    else -> wavLongBytes
+                }
+                Response.Builder()
+                    .request(chain.request())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .header("Content-Type", "audio/wav")
+                    .header("Content-Length", bytes.size.toString())
+                    .body(bytes.toResponseBody("audio/wav".toMediaType()))
+                    .build()
+            }
+            .build()
+
+        val fakeResolver = object : YouTubeAudioStreamResolver {
+            override suspend fun resolveAudioStream(
+                videoUrlOrId: String,
+                allowRetry: Boolean,
+                forceRefresh: Boolean
+            ): Result<ResolvedYouTubeStream> {
+                val (url, dur) = when (videoUrlOrId) {
+                    "af_1" -> "https://mock.yt.test/track_1.wav" to 4800L
+                    "af_2" -> "https://mock.yt.test/track_2.wav" to 4800L
+                    else -> "https://mock.yt.test/track_3.wav" to 4000L
+                }
+                return Result.success(
+                    ResolvedYouTubeStream(
+                        streamUrl = url,
+                        format = AudioFormat.OPUS,
+                        bitrateKbps = 160,
+                        sampleRateHz = 48000,
+                        mimeType = "audio/wav",
+                        durationMs = dur,
+                        artworkUrl = null
+                    )
+                )
+            }
+        }
+
+        val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        val shadowAudioManager = Shadows.shadowOf(audioManager)
+        val controller = createController(fakeResolver)
+
+        try {
+            val t1 = ytTrack("yt_af_1", "Focus Track 1").copy(durationMs = 4800L)
+            val t2 = ytTrack("yt_af_2", "Focus Track 2").copy(durationMs = 4800L)
+            val t3 = ytTrack("yt_af_3", "Focus Track 3").copy(durationMs = 4000L)
+            controller.playQueue(listOf(t1, t2, t3), startIndex = 0)
+
+            waitUntil(4_000L) {
+                controller.playbackState.value.isPlaying &&
+                    shadowAudioManager.lastAudioFocusRequest?.audioFocusRequest != null
+            }
+            val playerA = controller.activePlayer
+            val focusReqA = shadowAudioManager.lastAudioFocusRequest!!
+            assertEquals(C.USAGE_MEDIA, playerA.audioAttributes.usage)
+            assertEquals(C.AUDIO_CONTENT_TYPE_MUSIC, playerA.audioAttributes.contentType)
+            assertEquals(AndroidAudioAttributes.USAGE_MEDIA, focusReqA.audioFocusRequest?.audioAttributes?.usage)
+            assertEquals(AudioManager.AUDIOFOCUS_GAIN, focusReqA.durationHint)
+
+            // 1) Crossfade Track 1 (playerA) -> Track 2 (playerB)
+            controller.seekTo(2_900L)
+            waitUntil(5_000L) {
+                controller.playbackState.value.currentTrack?.id == t2.id &&
+                    !controller.playbackState.value.crossfadeActive &&
+                    controller.activePlayer !== playerA &&
+                    shadowAudioManager.lastAudioFocusRequest?.audioFocusRequest != null &&
+                    shadowAudioManager.lastAudioFocusRequest?.audioFocusRequest !== focusReqA.audioFocusRequest
+            }
+            val playerB = controller.activePlayer
+            val focusReqB = shadowAudioManager.lastAudioFocusRequest!!
+            assertEquals("Outgoing playerA must be stopped to IDLE after swap", Player.STATE_IDLE, playerA.playbackState)
+            assertSame(
+                "Outgoing playerA focus request must be abandoned cleanly",
+                focusReqA.audioFocusRequest,
+                shadowAudioManager.lastAbandonedAudioFocusRequest
+            )
+            assertNotSame("Incoming playerB must own a distinct focus listener", focusReqA.listener, focusReqB.listener)
+            assertEquals(AudioManager.AUDIOFOCUS_GAIN, focusReqB.durationHint)
+            assertTrue("Incoming playerB must remain playing with focus", playerB.isPlaying)
+
+            // 2) Simulated phone call (AUDIOFOCUS_LOSS_TRANSIENT) & regain (AUDIOFOCUS_GAIN) AFTER outgoing.stop()
+            val listenerB = requireNotNull(focusReqB.listener)
+            listenerB.onAudioFocusChange(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT)
+            waitUntil(3_000L) {
+                playerB.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_TRANSIENT_AUDIO_FOCUS_LOSS &&
+                    !controller.playbackState.value.isPlaying &&
+                    controller.isAudioFocusSuppressedForTest()
+            }
+            assertTrue("Transient phone call must keep playWhenReady=true for regain", playerB.playWhenReady)
+            assertFalse("WakeLock must release while transiently suppressed", controller.isWakeLockActiveForTest())
+
+            listenerB.onAudioFocusChange(AudioManager.AUDIOFOCUS_GAIN)
+            waitUntil(3_000L) {
+                playerB.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE &&
+                    playerB.isPlaying &&
+                    controller.playbackState.value.isPlaying &&
+                    !controller.isAudioFocusSuppressedForTest()
+            }
+
+            // 3) Simulated audio ducking (AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK) must NOT pause or suppress playback
+            listenerB.onAudioFocusChange(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK)
+            advanceLooperMs(250L)
+            assertTrue("CONTENT_TYPE_MUSIC must continue playing when ducked", playerB.isPlaying)
+            assertFalse(controller.isAudioFocusSuppressedForTest())
+            listenerB.onAudioFocusChange(AudioManager.AUDIOFOCUS_GAIN)
+            advanceLooperMs(100L)
+            assertTrue(playerB.isPlaying)
+
+            // 4) Simulated AUDIO_BECOMING_NOISY on incoming playerB after outgoing.stop()
+            context.sendBroadcast(Intent(AudioManager.ACTION_AUDIO_BECOMING_NOISY))
+            waitUntil(3_000L) {
+                !playerB.playWhenReady &&
+                    !controller.playbackState.value.isPlaying &&
+                    controller.isUserPausedForTest()
+            }
+            advanceLooperMs(250L)
+            assertFalse("AUDIO_BECOMING_NOISY must NEVER auto-resume", controller.playbackState.value.isPlaying)
+
+            // 5) Manual Resume -> Manual Pause -> Manual Resume on playerB
+            controller.togglePlayPause()
+            waitUntil(3_000L) { playerB.isPlaying && controller.playbackState.value.isPlaying && !controller.isUserPausedForTest() }
+            controller.togglePlayPause()
+            Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            assertFalse(playerB.playWhenReady)
+            assertFalse(controller.playbackState.value.isPlaying)
+            assertTrue(controller.isUserPausedForTest())
+            controller.togglePlayPause()
+            waitUntil(3_000L) { playerB.isPlaying && controller.playbackState.value.isPlaying && !controller.isUserPausedForTest() }
+
+            // 6) Second crossfade: Track 2 (playerB) -> Track 3 (playerA)
+            controller.seekTo(2_900L)
+            waitUntil(5_000L) {
+                controller.playbackState.value.currentTrack?.id == t3.id &&
+                    !controller.playbackState.value.crossfadeActive &&
+                    controller.activePlayer === playerA &&
+                    shadowAudioManager.lastAudioFocusRequest?.audioFocusRequest !== focusReqB.audioFocusRequest
+            }
+            val focusReqA2 = shadowAudioManager.lastAudioFocusRequest!!
+            assertEquals("Previous outgoing playerB must be stopped to IDLE after 2nd crossfade", Player.STATE_IDLE, playerB.playbackState)
+            assertSame(
+                "Previous outgoing playerB focus request must be abandoned after 2nd crossfade",
+                focusReqB.audioFocusRequest,
+                shadowAudioManager.lastAbandonedAudioFocusRequest
+            )
+            assertTrue("playerA must play Track 3 after 2nd crossfade", playerA.isPlaying)
+
+            // Verify playerA still handles transient focus loss & regain after second crossfade
+            requireNotNull(focusReqA2.listener).onAudioFocusChange(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT)
+            waitUntil(3_000L) {
+                playerA.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_TRANSIENT_AUDIO_FOCUS_LOSS &&
+                    !controller.playbackState.value.isPlaying
+            }
+            requireNotNull(focusReqA2.listener).onAudioFocusChange(AudioManager.AUDIOFOCUS_GAIN)
+            waitUntil(3_000L) { playerA.isPlaying && controller.playbackState.value.isPlaying }
+
+            controller.stopPlayback()
+        } finally {
+            controller.release()
+        }
+    }
+
+    @Test
+    fun permanentAudioFocusLossAfterCrossfadeAndDirectNotificationPlayClearsSuppressedState() = runBlocking {
+        // NOTE: Uses Robolectric ShadowAudioManager + simulated OnAudioFocusChangeListener callbacks
+        // on JVM (NOT physical Android AudioManager hardware/IPC).
+        settingsDataStore.setCrossfade(CrossfadeOption.TWO_SECONDS)
+        val wavLongBytes = createTestWavBytes(durationMs = 4600)
+        val wavNextBytes = createTestWavBytes(durationMs = 4600)
+        val wavThirdBytes = createTestWavBytes(durationMs = 4000)
+
+        proxyManager.streamHttpClientForTesting = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val url = chain.request().url.toString()
+                val bytes = when {
+                    url.contains("perm_3") -> wavThirdBytes
+                    url.contains("perm_2") -> wavNextBytes
+                    else -> wavLongBytes
+                }
+                Response.Builder()
+                    .request(chain.request())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .header("Content-Type", "audio/wav")
+                    .header("Content-Length", bytes.size.toString())
+                    .body(bytes.toResponseBody("audio/wav".toMediaType()))
+                    .build()
+            }
+            .build()
+
+        val fakeResolver = object : YouTubeAudioStreamResolver {
+            override suspend fun resolveAudioStream(
+                videoUrlOrId: String,
+                allowRetry: Boolean,
+                forceRefresh: Boolean
+            ): Result<ResolvedYouTubeStream> {
+                val (url, dur) = when (videoUrlOrId) {
+                    "pl_1" -> "https://mock.yt.test/perm_1.wav" to 4600L
+                    "pl_2" -> "https://mock.yt.test/perm_2.wav" to 4600L
+                    else -> "https://mock.yt.test/perm_3.wav" to 4000L
+                }
+                return Result.success(
+                    ResolvedYouTubeStream(
+                        streamUrl = url,
+                        format = AudioFormat.OPUS,
+                        bitrateKbps = 160,
+                        sampleRateHz = 48000,
+                        mimeType = "audio/wav",
+                        durationMs = dur,
+                        artworkUrl = null
+                    )
+                )
+            }
+        }
+
+        val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        val shadowAudioManager = Shadows.shadowOf(audioManager)
+        val controller = createController(fakeResolver)
+
+        try {
+            val t1 = ytTrack("yt_pl_1", "Perm Focus 1").copy(durationMs = 4600L)
+            val t2 = ytTrack("yt_pl_2", "Perm Focus 2").copy(durationMs = 4600L)
+            val t3 = ytTrack("yt_pl_3", "Perm Focus 3").copy(durationMs = 4000L)
+            controller.playQueue(listOf(t1, t2, t3), startIndex = 0)
+
+            waitUntil(4_000L) {
+                controller.playbackState.value.isPlaying &&
+                    shadowAudioManager.lastAudioFocusRequest?.audioFocusRequest != null
+            }
+            val initialPlayer = controller.activePlayer
+            val focusReq1 = shadowAudioManager.lastAudioFocusRequest!!.audioFocusRequest
+
+            // Complete crossfade A -> B
+            controller.seekTo(2_700L)
+            waitUntil(5_000L) {
+                controller.playbackState.value.currentTrack?.id == t2.id &&
+                    controller.activePlayer !== initialPlayer &&
+                    shadowAudioManager.lastAudioFocusRequest?.audioFocusRequest !== focusReq1
+            }
+            val activeAfterSwap = controller.activePlayer
+            val listenerAfterSwap = requireNotNull(shadowAudioManager.lastAudioFocusRequest?.listener)
+
+            // Permanent AUDIOFOCUS_LOSS -> must pause without auto-resuming
+            listenerAfterSwap.onAudioFocusChange(AudioManager.AUDIOFOCUS_LOSS)
+            waitUntil(3_000L) {
+                !activeAfterSwap.playWhenReady &&
+                    !controller.playbackState.value.isPlaying &&
+                    controller.isAudioFocusSuppressedForTest() &&
+                    !controller.isWakeLockActiveForTest()
+            }
+            advanceLooperMs(300L)
+            assertFalse("Permanent AUDIOFOCUS_LOSS must never force playback", controller.playbackState.value.isPlaying)
+
+            // Simulate user tapping Play in MediaSession / Notification (calls activePlayer.play() directly)
+            activeAfterSwap.play()
+            waitUntil(3_000L) {
+                activeAfterSwap.isPlaying &&
+                    controller.playbackState.value.isPlaying &&
+                    !controller.isAudioFocusSuppressedForTest() &&
+                    controller.isWakeLockActiveForTest()
+            }
+
+            // Next crossfade (Track 2 -> Track 3) must NOT be blocked by stale audioFocusSuppressed
+            controller.seekTo(2_700L)
+            waitUntil(5_000L) {
+                controller.playbackState.value.currentTrack?.id == t3.id &&
+                    controller.activePlayer === initialPlayer &&
+                    controller.playbackState.value.isPlaying
+            }
             controller.stopPlayback()
         } finally {
             controller.release()

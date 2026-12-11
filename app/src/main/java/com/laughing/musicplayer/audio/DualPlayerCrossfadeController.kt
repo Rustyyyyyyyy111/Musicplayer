@@ -275,6 +275,7 @@ class DualPlayerCrossfadeController(
     internal fun isWakeLockActiveForTest(): Boolean = powerLockHelper.isWakeLockActive()
     internal fun isWifiLockActiveForTest(): Boolean = powerLockHelper.isWifiLockActive()
     internal fun isUserPausedForTest(): Boolean = userPaused
+    internal fun isAudioFocusSuppressedForTest(): Boolean = audioFocusSuppressed
 
     fun hasActiveOrPendingPlayback(): Boolean {
         if (released) return false
@@ -665,7 +666,9 @@ class DualPlayerCrossfadeController(
             return
         }
         userPaused = false
-        audioFocusSuppressed = false
+        audioFocusSuppressed =
+            p.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_TRANSIENT_AUDIO_FOCUS_LOSS ||
+            p.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_UNSUITABLE_AUDIO_OUTPUT
         consecutiveTrackFailures = 0
         val currentMedia = currentActiveResolvedMedia
         val expiredYouTubeStream = state.currentTrack?.source == MusicSource.YOUTUBE_MUSIC &&
@@ -1742,6 +1745,10 @@ class DualPlayerCrossfadeController(
                                 crossfadeJob = null
                                 abortCrossfadeCleanly(player, standbyIfAllocated(), "user_pause_listener")
                             }
+                        } else {
+                            audioFocusSuppressed =
+                                player.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_TRANSIENT_AUDIO_FOCUS_LOSS ||
+                                player.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_UNSUITABLE_AUDIO_OUTPUT
                         }
                     }
                     Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY -> {
