@@ -419,13 +419,13 @@ Verified from source inspection and test execution:
 
 ## 16. Testing
 
-The repository includes **16 JVM / Robolectric test files** (`app/src/test/java/com/laughing/musicplayer/`, 105 tests total) and **1 instrumented test** (`app/src/androidTest/`):
+The repository includes **16 JVM / Robolectric test files** (`app/src/test/java/com/laughing/musicplayer/`, 106 tests total) and **1 instrumented test** (`app/src/androidTest/`):
 
 | Test File | Verified Coverage |
 | :--- | :--- |
 | `ExampleUnitTest.kt` | Template sanity test (`2 + 2 == 4`) |
 | `BackgroundPlaybackDiagnosticsRobolectricTest.kt` | Extraction OPUS→M4A candidate ordering, `expire=` parsing, query-param redaction, concurrent extraction deduplication, `PlaybackDiagnostics` classifier, playback + seek + queue progression, scoped `WakeLock`/`WifiLock` release on pause/stop, `AUDIO_BECOMING_NOISY` non-resumption, stalled-buffering watchdog recovery, `MusicLibraryService.onTaskRemoved()` & `ViewModelStore.clear()` survival (5 tests) |
-| `BackgroundPlaybackRecoveryAndCrossfadeRobolectricTest.kt` | HTTP 403 expiration `forceRefresh`, HTTP 404 OPUS→M4A fallback, HTTP 429 retry recovery, permanent error fast-skip & 3-consecutive-failure cap, offline suspension & mid-playback Wi-Fi→Cellular handoff without duplicate jobs, ready-gated crossfade standby abort & session-swapping completion (4 tests) |
+| `BackgroundPlaybackRecoveryAndCrossfadeRobolectricTest.kt` | HTTP 403 expiration `forceRefresh`, HTTP 404 OPUS→M4A fallback, HTTP 429 retry recovery, permanent error fast-skip & 3-consecutive-failure cap, offline suspension & mid-playback Wi-Fi→Cellular handoff without duplicate jobs, ready-gated crossfade standby abort & session-swapping completion, mid-crossfade pause abort & pending extraction MediaSession connection (5 tests) |
 | `MusicPlayerEngineTests.kt` | Vietnamese text normalization, audio format & magic-byte detection, genre classification, duplicate detection, 10-band Biquad EQ PCM16 & clipping limiter, phone/error normalization, FLAC/ID3v2 ReplayGain + BPM parsing, quality badges, YouTube cookie merge, Opus-first selection |
 | `TelegramStreamingBoundsRobolectricTest.kt` | Sparse file read bounds (`computeAvailableBytesAtPosition`, `clampReadLength`), MediaItem `tg://` extras parity between search & library |
 | `YouTubeUpgradeRobolectricTest.kt` | YouTube search tabs & duration filtering, Opus-first selection, progress/completed download notifications, duplicate WorkManager guard, NowPlaying download button states |
@@ -445,7 +445,7 @@ Run all JVM & Robolectric tests locally (no `.env` file required):
 ```bash
 ./gradlew :app:testDebugUnitTest
 ```
-> **Verified Build & Test Status (Clean Environment)**: `:app:compileDebugKotlin`, `:app:compileDebugJavaWithJavac`, and `:app:testDebugUnitTest` pass cleanly — **105 tests executed across all 16 suites with 105 passing (0 failures, 0 skipped)**. Note: JVM/Robolectric tests simulate playback, locks, connectivity transitions, and service lifecycles; real hardware screen-off Doze/standby, real cellular handoff, and OEM background-kill policies (e.g., MIUI/HyperOS) require verification on an Android device or emulator.
+> **Verified Build & Test Status (Clean Environment)**: `:app:testDebugUnitTest` (**106 tests executed across all 16 suites, 106 passing, 0 failures, 0 skipped**), `:app:assembleDebug`, and `clean :app:assembleDebug` (`app-debug.apk`) pass cleanly. Note: JVM/Robolectric tests simulate playback, locks, connectivity transitions, and service lifecycles; real hardware screen-off Doze/standby, real cellular handoff, and OEM background-kill policies (e.g., MIUI/HyperOS) require verification on an Android device or emulator.
 
 ---
 

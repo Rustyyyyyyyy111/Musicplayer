@@ -519,6 +519,94 @@ class BackgroundPlaybackRecoveryAndCrossfadeRobolectricTest {
         }
     }
 
+    @Test
+    fun reviewRegressionPauseMidCrossfadeAndPendingServiceConnection() = runBlocking {
+        settingsDataStore.setCrossfade(CrossfadeOption.TWO_SECONDS)
+        val wavLongBytes = createTestWavBytes(durationMs = 5000)
+        val wavNextBytes = createTestWavBytes(durationMs = 4000)
+        proxyManager.streamHttpClientForTesting = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val url = chain.request().url.toString()
+                val bytes = if (url.contains("next")) wavNextBytes else wavLongBytes
+                Response.Builder()
+                    .request(chain.request())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .header("Content-Type", "audio/wav")
+                    .header("Content-Length", bytes.size.toString())
+                    .body(bytes.toResponseBody("audio/wav".toMediaType()))
+                    .build()
+            }
+            .build()
+
+        val resolveLatch = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val fakeResolver = object : YouTubeAudioStreamResolver {
+            override suspend fun resolveAudioStream(
+                videoUrlOrId: String,
+                allowRetry: Boolean,
+                forceRefresh: Boolean
+            ): Result<ResolvedYouTubeStream> {
+                if (videoUrlOrId == "cf_pause_out") {
+                    resolveLatch.await()
+                }
+                val isNext = videoUrlOrId.contains("in")
+                return Result.success(
+                    ResolvedYouTubeStream(
+                        streamUrl = if (isNext) "https://mock.yt.test/next_cf.wav" else "https://mock.yt.test/out_cf.wav",
+                        format = AudioFormat.OPUS,
+                        bitrateKbps = 160,
+                        sampleRateHz = 48000,
+                        mimeType = "audio/wav",
+                        durationMs = if (isNext) 4000L else 5000L,
+                        artworkUrl = null
+                    )
+                )
+            }
+        }
+
+        val controller = createController(fakeResolver)
+        val sessionConnectCalls = AtomicInteger(0)
+        controller.onEnsureMediaSessionConnected = { sessionConnectCalls.incrementAndGet() }
+
+        try {
+            val outTrack = ytTrack("yt_cf_pause_out", "Outgoing Crossfade Pause").copy(durationMs = 5000L)
+            val inTrack = ytTrack("yt_cf_pause_in", "Incoming Crossfade").copy(durationMs = 4000L)
+            controller.playQueue(listOf(outTrack, inTrack), startIndex = 0)
+            Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+
+            // Must connect MediaLibrarySession immediately while stream extraction is still pending
+            assertTrue("MediaSession connection must start during pending extraction", sessionConnectCalls.get() >= 1)
+            resolveLatch.complete(Unit)
+
+            waitUntil(4_000L) { controller.playbackState.value.isPlaying }
+            val slotBefore = controller.activePlayer
+
+            // Enter 2s crossfade window and wait until crossfadeActive becomes true
+            controller.seekTo(3_100L)
+            waitUntil(4_000L) { controller.playbackState.value.crossfadeActive }
+
+            // User taps pause mid-crossfade -> must abort crossfade immediately, keep outgoing active, release locks, stay paused
+            controller.togglePlayPause()
+            Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+
+            assertSame("Aborted crossfade on pause must keep outgoing active", slotBefore, controller.activePlayer)
+            assertFalse("crossfadeActive must clear immediately on pause", controller.playbackState.value.crossfadeActive)
+            assertFalse("isPlaying must be false after mid-crossfade pause", controller.playbackState.value.isPlaying)
+            assertTrue("userPaused must stay true", controller.isUserPausedForTest())
+            assertEquals(1f, controller.activePlayer.volume, 0.01f)
+            assertFalse("WakeLock must release on mid-crossfade pause", controller.isWakeLockActiveForTest())
+            assertFalse("WifiLock must release on mid-crossfade pause", controller.isWifiLockActiveForTest())
+
+            advanceLooperMs(350L)
+            assertFalse("Mid-crossfade pause must never auto-resume", controller.playbackState.value.isPlaying)
+            assertSame(slotBefore, controller.activePlayer)
+            controller.stopPlayback()
+        } finally {
+            controller.release()
+        }
+    }
+
     private val rateLimitAttempts = AtomicInteger(0)
 
     private suspend fun advanceLooperMs(totalMs: Long) {

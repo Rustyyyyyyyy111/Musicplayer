@@ -191,6 +191,11 @@ class DualPlayerCrossfadeController(
     val isReleased: Boolean
         get() = released
 
+    private val mediaAudioAttributes: AudioAttributes = AudioAttributes.Builder()
+        .setUsage(C.USAGE_MEDIA)
+        .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+        .build()
+
     private val playerA: ExoPlayer = buildExoPlayer(eqProcessorA)
     private val playerBDelegate = lazy(LazyThreadSafetyMode.NONE) {
         buildExoPlayer(eqProcessorB).also { attachListeners(it, isSlotA = false) }
@@ -362,10 +367,7 @@ class DualPlayerCrossfadeController(
                     .build()
             }
         }
-        val audioAttributes = AudioAttributes.Builder()
-            .setUsage(C.USAGE_MEDIA)
-            .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
-            .build()
+        val audioAttributes = mediaAudioAttributes
 
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
@@ -644,12 +646,21 @@ class DualPlayerCrossfadeController(
             return
         }
         val p = activePlayer
-        if (p.isPlaying || (!userPaused && p.playWhenReady && state.isBuffering)) {
+        if (p.isPlaying || isCrossfading || (!userPaused && p.playWhenReady && state.isBuffering)) {
             userPaused = true
             bufferingWatchdogJob?.cancel()
             networkRecoveryJob?.cancel()
+            if (isCrossfading) {
+                crossfadeJob?.cancel()
+                crossfadeJob = null
+                abortCrossfadeCleanly(p, standbyIfAllocated(), "user_pause")
+            }
             p.pause()
-            _playbackState.value = _playbackState.value.copy(isPlaying = false, isBuffering = false)
+            _playbackState.value = _playbackState.value.copy(
+                isPlaying = false,
+                isBuffering = false,
+                crossfadeActive = false
+            )
             syncPowerLocks("user_pause")
             return
         }
@@ -1041,6 +1052,7 @@ class DualPlayerCrossfadeController(
             sleepFadeOutActive = false
         )
         syncPowerLocks("load_track_${track.id}_attempt_$attempt")
+        onEnsureMediaSessionConnected?.invoke()
 
         activePlayJob = scope.launch {
             val prefs = settingsDataStore.preferencesFlow.first()
@@ -1142,6 +1154,7 @@ class DualPlayerCrossfadeController(
         val item = buildMediaItem(resolvedTrack, resolvedMedia.uri, resolvedMedia.mimeType)
         onEnsureMediaSessionConnected?.invoke()
         bufferingStartedAtMs = System.currentTimeMillis()
+        activePlayer.setAudioAttributes(mediaAudioAttributes, true)
         activePlayer.volume = 1f
         activePlayer.setMediaItem(item)
         if (seekToMs > 0L) activePlayer.seekTo(seekToMs)
@@ -1724,6 +1737,11 @@ class DualPlayerCrossfadeController(
                             audioFocusSuppressed = false
                             bufferingWatchdogJob?.cancel()
                             networkRecoveryJob?.cancel()
+                            if (isCrossfading) {
+                                crossfadeJob?.cancel()
+                                crossfadeJob = null
+                                abortCrossfadeCleanly(player, standbyIfAllocated(), "user_pause_listener")
+                            }
                         }
                     }
                     Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY -> {
@@ -1731,6 +1749,11 @@ class DualPlayerCrossfadeController(
                             userPaused = true
                             bufferingWatchdogJob?.cancel()
                             networkRecoveryJob?.cancel()
+                            if (isCrossfading) {
+                                crossfadeJob?.cancel()
+                                crossfadeJob = null
+                                abortCrossfadeCleanly(player, standbyIfAllocated(), "audio_becoming_noisy")
+                            }
                             PlaybackDiagnostics.logPlaybackEvent(
                                 logger = logger,
                                 category = PlaybackFailureCategory.AUDIO_FOCUS,
@@ -1746,6 +1769,11 @@ class DualPlayerCrossfadeController(
                         audioFocusSuppressed = !playWhenReady
                         if (!playWhenReady) {
                             bufferingWatchdogJob?.cancel()
+                            if (isCrossfading) {
+                                crossfadeJob?.cancel()
+                                crossfadeJob = null
+                                abortCrossfadeCleanly(player, standbyIfAllocated(), "audio_focus_loss")
+                            }
                         }
                         PlaybackDiagnostics.logPlaybackEvent(
                             logger = logger,
@@ -1768,6 +1796,11 @@ class DualPlayerCrossfadeController(
                 audioFocusSuppressed = suppressed
                 if (suppressed) {
                     bufferingWatchdogJob?.cancel()
+                    if (isCrossfading) {
+                        crossfadeJob?.cancel()
+                        crossfadeJob = null
+                        abortCrossfadeCleanly(player, standbyIfAllocated(), "playback_suppressed_$playbackSuppressionReason")
+                    }
                 }
                 PlaybackDiagnostics.logPlaybackEvent(
                     logger = logger,
@@ -1972,6 +2005,9 @@ class DualPlayerCrossfadeController(
                 }
 
                 tickCount++
+                if (tickCount % 60 == 0 && (currentlyPlaying || st.isBuffering || isCrossfading)) {
+                    syncPowerLocks("periodic_renew")
+                }
                 if (tickCount % 10 == 0) {
                     val id = st.currentTrack?.id
                     val movedEnough = id != lastSavedCheckpointTrackId ||
@@ -2054,7 +2090,12 @@ class DualPlayerCrossfadeController(
                 resolvedNext = currentResolvedNext,
                 requestId = requestId
             )
-            if (standbyPrepared.isFailure && currentResolvedNext.fallbackCandidates.isNotEmpty() && requestId == activePlaybackRequestId) {
+            if (standbyPrepared.isFailure &&
+                currentResolvedNext.fallbackCandidates.isNotEmpty() &&
+                requestId == activePlaybackRequestId &&
+                !userPaused &&
+                !audioFocusSuppressed
+            ) {
                 val fallback = currentResolvedNext.fallbackCandidates.first()
                 val fallbackTrack = resolvedNextTrack.copy(
                     format = fallback.format,
@@ -2091,6 +2132,8 @@ class DualPlayerCrossfadeController(
                 return@launch
             }
 
+            // Prevent incoming standby player from requesting competing AUDIOFOCUS_GAIN while outgoing holds focus
+            incoming.setAudioAttributes(mediaAudioAttributes, false)
             incoming.play()
             _playbackState.value = _playbackState.value.copy(crossfadeActive = true)
             PlaybackDiagnostics.logPlaybackEvent(
@@ -2117,7 +2160,7 @@ class DualPlayerCrossfadeController(
                 delay(stepDelay)
             }
 
-            if (requestId != activePlaybackRequestId || incoming.playerError != null) {
+            if (requestId != activePlaybackRequestId || userPaused || audioFocusSuppressed || incoming.playerError != null) {
                 abortCrossfadeCleanly(outgoing, incoming, "failed_before_commit")
                 return@launch
             }
@@ -2132,9 +2175,11 @@ class DualPlayerCrossfadeController(
             crossfadingIncomingTrack = null
             onActivePlayerChanged?.invoke(activePlayer)
 
+            outgoing.setAudioAttributes(mediaAudioAttributes, false)
             outgoing.stop()
             outgoing.clearMediaItems()
             outgoing.volume = 1f
+            incoming.setAudioAttributes(mediaAudioAttributes, true)
 
             val updatedTimerLeft = if (_playbackState.value.sleepTimerMode == SleepTimerMode.AFTER_N_TRACKS) {
                 (_playbackState.value.sleepTimerRemainingTracks - 1).coerceAtLeast(1)
@@ -2142,18 +2187,24 @@ class DualPlayerCrossfadeController(
                 _playbackState.value.sleepTimerRemainingTracks
             }
 
+            val incomingBuffering = incoming.playbackState == Player.STATE_BUFFERING
             _playbackProgress.value = _playbackProgress.value.copy(
-                positionMs = 0L,
+                positionMs = incoming.currentPosition.coerceAtLeast(0L),
                 durationMs = resolvedNextTrack.durationMs.coerceAtLeast(0L)
             )
             _playbackState.value = _playbackState.value.copy(
                 currentTrack = resolvedNextTrack,
                 currentIndex = nextIdx,
-                positionMs = 0L,
+                isPlaying = incoming.isPlaying,
+                isBuffering = incomingBuffering,
+                positionMs = incoming.currentPosition.coerceAtLeast(0L),
                 durationMs = resolvedNextTrack.durationMs.coerceAtLeast(0L),
                 crossfadeActive = false,
                 sleepTimerRemainingTracks = updatedTimerLeft
             )
+            if (incomingBuffering) {
+                startBufferingWatchdogIfNeeded(resolvedNextTrack, incoming.currentPosition.coerceAtLeast(0L), 0, activePlaybackRequestId)
+            }
             val prefs = settingsDataStore.preferencesFlow.first()
             applyTrackDspSettings(resolvedNextTrack, prefs.eqState)
             launchReplayGainProbeIfNeeded(resolvedNextTrack)
@@ -2208,11 +2259,14 @@ class DualPlayerCrossfadeController(
         return awaited ?: Result.failure(IllegalStateException("Standby crossfade preparation timed out"))
     }
 
-    private fun abortCrossfadeCleanly(outgoing: ExoPlayer, incoming: ExoPlayer, reason: String) {
+    private fun abortCrossfadeCleanly(outgoing: ExoPlayer, incoming: ExoPlayer?, reason: String) {
         runCatching {
-            incoming.stop()
-            incoming.clearMediaItems()
-            incoming.volume = 1f
+            incoming?.let {
+                it.stop()
+                it.clearMediaItems()
+                it.volume = 1f
+                it.setAudioAttributes(mediaAudioAttributes, true)
+            }
         }
         outgoing.volume = 1f
         isCrossfading = false
@@ -2276,12 +2330,14 @@ class DualPlayerCrossfadeController(
             activePlayer.stop()
             activePlayer.clearMediaItems()
             activePlayer.volume = 1f
+            activePlayer.setAudioAttributes(mediaAudioAttributes, true)
         }
         runCatching {
             standbyIfAllocated()?.let {
                 it.stop()
                 it.clearMediaItems()
                 it.volume = 1f
+                it.setAudioAttributes(mediaAudioAttributes, true)
             }
         }
         _playbackProgress.value = _playbackProgress.value.copy(positionMs = 0L)

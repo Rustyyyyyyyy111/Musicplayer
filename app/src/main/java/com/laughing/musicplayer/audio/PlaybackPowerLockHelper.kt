@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.PowerManager
+import android.os.SystemClock
 import com.laughing.musicplayer.core.util.ActivityLogger
 
 /**
@@ -61,15 +62,19 @@ internal class PlaybackPowerLockHelper(
         reason: String
     ) {
         synchronized(lock) {
-            val now = System.currentTimeMillis()
+            val now = SystemClock.elapsedRealtime()
             if (shouldHoldWakeLock) {
-                val needsRenew = !activeHeld || (now - lastRenewedAtMs >= RENEW_INTERVAL_MS)
+                val lockHeldByOs = wakeLock?.isHeld ?: true
+                val needsRenew = !activeHeld ||
+                    !lockHeldByOs ||
+                    now < lastRenewedAtMs ||
+                    (now - lastRenewedAtMs >= RENEW_INTERVAL_MS)
                 if (needsRenew) {
                     runCatching {
                         wakeLock?.acquire(WAKE_LOCK_TIMEOUT_MS)
                     }
-                    val wasHeld = activeHeld
-                    activeHeld = true
+                    val wasHeld = activeHeld && lockHeldByOs
+                    activeHeld = wakeLock?.isHeld ?: true
                     lastRenewedAtMs = now
                     lastReason = reason
                     if (!wasHeld) {
@@ -84,18 +89,19 @@ internal class PlaybackPowerLockHelper(
                         )
                     }
                 }
-            } else if (activeHeld) {
+            } else if (activeHeld || wakeLock?.isHeld == true) {
                 releaseWakeLockLocked(reason)
             }
 
             if (shouldHoldWifiLock) {
-                if (!wifiHeld) {
+                val wifiHeldByOs = wifiLock?.isHeld ?: true
+                if (!wifiHeld || !wifiHeldByOs) {
                     runCatching {
                         wifiLock?.acquire()
                     }
-                    wifiHeld = true
+                    wifiHeld = wifiLock?.isHeld ?: true
                 }
-            } else if (wifiHeld) {
+            } else if (wifiHeld || wifiLock?.isHeld == true) {
                 releaseWifiLockLocked()
             }
         }
@@ -103,10 +109,10 @@ internal class PlaybackPowerLockHelper(
 
     fun releaseAll(reason: String = "release") {
         synchronized(lock) {
-            if (activeHeld) {
+            if (activeHeld || wakeLock?.isHeld == true) {
                 releaseWakeLockLocked(reason)
             }
-            if (wifiHeld) {
+            if (wifiHeld || wifiLock?.isHeld == true) {
                 releaseWifiLockLocked()
             }
             lastReason = reason
@@ -144,8 +150,8 @@ internal class PlaybackPowerLockHelper(
         wifiHeld = false
     }
 
-    fun isWakeLockActive(): Boolean = activeHeld
-    fun isWifiLockActive(): Boolean = wifiHeld
+    fun isWakeLockActive(): Boolean = activeHeld && (wakeLock?.isHeld ?: true)
+    fun isWifiLockActive(): Boolean = wifiHeld && (wifiLock?.isHeld ?: true)
     fun getLastReason(): String = lastReason
 
     companion object {
